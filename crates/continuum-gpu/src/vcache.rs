@@ -107,7 +107,9 @@ const INDIRECT_SAMPLES: u32 = 9;
 /// Bounce light's channels per sample: up to three lights, the sky, then
 /// emission (M10 gate 11), which also takes the bounce of later lights at
 /// their radiance (M10 gate 21).
-const INDIRECT_CHANNELS: u64 = 5;
+// Five channels of light (three lights, the sky, emission), then the
+// sample's directional estimate (M27).
+const INDIRECT_CHANNELS: u64 = 6;
 const INCOMPLETE_CAP: u32 = 1 << 14;
 /// Texels a frame's bake lists for rays to wide lights at most (M5 gate
 /// 15); more keep their cones' estimates.
@@ -278,6 +280,21 @@ pub struct CacheOptions {
     /// default (M26 gate 1: E1's penumbra 0.43%, the scorecard unchanged
     /// within 0.03 points, frames 0.990–1.026×). Rectangle lights only.
     pub area_spread: bool,
+    /// Rough reflections weigh the light along the GGX lobe (M27): each
+    /// bounce sample also keeps its incoming luminance as a radiance linear
+    /// in direction (A + B·ω, fitted to its rays), and a rough surface's
+    /// reflected light, otherwise the cosine-weighted mean of its sky and
+    /// bounce light, takes the lobe's mean instead (its mean direction from
+    /// a table). At grazing angles a rough lobe leans toward the mirror
+    /// direction: Sponza's drape saw half the light along it that Cycles'
+    /// did, its floor twice. Needs bounce light.
+    pub lobe_light: bool,
+    /// A dielectric's specular albedo with its exact Fresnel (index 1.5)
+    /// instead of the split sum's Schlick estimate, which is 10–27% low
+    /// between 45° and 65° (M27; Cycles' Principled BSDF is exact: Sponza's
+    /// surfaces reflected 10–20% less than Cycles' glossy colour). The
+    /// diffuse part loses what the specular layer gains.
+    pub dielectric_exact: bool,
     /// Far bounce hits lit by rays (M23 gate 1): with one bounce, a hit whose
     /// footprint asks for its chart's top mip (a distant boulder) reads no
     /// page; its direct light is the unshadowed light at the hit times one
@@ -503,6 +520,8 @@ impl Default for CacheOptions {
             area_mips: 10,
             area_flat: true,
             area_spread: true,
+            lobe_light: false,
+            dielectric_exact: false,
             far_rays: false,
             last_rays: false,
             far_samples: false,
@@ -2737,7 +2756,8 @@ impl VirtualCache {
     /// (10), rays a bin (11–13), area texels (14), `far_rays` (15),
     /// `last_rays` (16), `far_samples` (17), the hits' mip offset (18–20),
     /// `hit_rays` (21), `one_level` (22), `area_spread` (23), `area_mips`
-    /// (24–28), `area_flat` (29).
+    /// (24–28), `area_flat` (29), `lobe_light` (30), `dielectric_exact`
+    /// (31).
     fn extra_y(&self) -> u32 {
         let o = &self.options;
         let hw = self.bounce_rays;
@@ -2756,6 +2776,8 @@ impl VirtualCache {
             | area_mips(o.area_mips).min(31) << 24
             | (bounce_flag("area_spread", o.area_spread) as u32) << 23
             | (bounce_flag("area_flat", o.area_flat) as u32) << 29
+            | (bounce_flag("lobe_light", o.lobe_light) as u32) << 30
+            | (bounce_flag("dielectric_exact", o.dielectric_exact) as u32) << 31
     }
 
     /// Bounce rays are hardware ray queries from now on.

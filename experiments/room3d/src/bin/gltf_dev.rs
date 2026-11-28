@@ -557,8 +557,11 @@ fn main() {
             .and_then(|v| v.parse().ok())
             .unwrap_or(1.0);
         let raw = work.join("reference.f32");
+        // `GD_PASSES=1` (a diagnostic): Cycles' diffuse and glossy passes
+        // too, saved beside `GD_OUT` (`.cycles.GlossDir.f32`, ...).
+        let passes = std::env::var_os("GD_PASSES").is_some();
         let job = format!(
-            "{{\"gltf\": {:?}, \"origin\": [{}, {}, {}], \"camera\": {{\"eye\": {}, \"target\": {}, \"fov\": {}}}, \"size\": [{w}, {h}], \"samples\": {samples}, \"bounces\": {}, \"environment\": {}, \"strength\": {strength}, \"sky\": {}, \"suns\": [{}], \"distribution\": {:?}, \"clay\": {}, \"nospec\": {nospec}, \"out\": {:?}}}",
+            "{{\"gltf\": {:?}, \"origin\": [{}, {}, {}], \"camera\": {{\"eye\": {}, \"target\": {}, \"fov\": {}}}, \"size\": [{w}, {h}], \"samples\": {samples}, \"bounces\": {}, \"environment\": {}, \"strength\": {strength}, \"sky\": {}, \"suns\": [{}], \"distribution\": {:?}, \"clay\": {}, \"nospec\": {nospec}, \"passes\": {passes}, \"out\": {:?}}}",
             path,
             origin.x,
             origin.y,
@@ -650,6 +653,15 @@ fn main() {
                 })
                 .collect();
             save(&diff, &out.with_extension("diff.png"));
+        }
+        if let (true, Some(out)) = (passes, &out) {
+            for p in [
+                "DiffDir", "DiffInd", "DiffCol", "GlossDir", "GlossInd", "GlossCol",
+            ] {
+                let from = work.join(format!("reference.f32.{p}"));
+                std::fs::copy(&from, out.with_extension(format!("cycles.{p}.f32")))
+                    .expect("a pass");
+            }
         }
         let _ = std::fs::remove_dir_all(&work);
     }

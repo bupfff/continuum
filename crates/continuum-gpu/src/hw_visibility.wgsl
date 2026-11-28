@@ -1488,11 +1488,15 @@ fn hw_vc_bake_indirect(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invo
             for (var q = 0u; q < rays; q++) {
                 let dir = bounce_ray(job.surf.normal, b, q);
                 let hit = hw_bounce_hit(job.surf.apex, dir, job.e.x);
+                let before = sum;
+                var lack = 0.0;
                 if ((job.rays && hit.mesh != NONE) || far_hit(hit, job.bounces)) {
                     far_gather(job.surf.apex, dir, hit, wb, &sum, vec3<u32>(job.e.w * 9u + job.k, b, q));
                 } else {
-                    missing += bounce_gather(job.surf.apex, dir, hit, wb, &sum, job.bounces);
+                    lack = bounce_gather(job.surf.apex, dir, hit, wb, &sum, job.bounces);
+                    missing += lack;
                 }
+                ind_dir_ray(dir, job.surf.normal, wb, hit.mesh == NONE, lack, before, sum);
             }
         }
     }
@@ -1535,11 +1539,15 @@ fn hw_vc_bake_indirect_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(loc
             for (var q = 0u; q < rays; q++) {
                 let dir = bounce_ray(job.surf.normal, b, q);
                 let hit = hw_bounce_hit_movers(job.surf.apex, dir, job.e.x);
+                let before = sum;
+                var lack = 0.0;
                 if ((job.rays && hit.mesh != NONE) || far_hit(hit, job.bounces)) {
                     far_gather_movers(job.surf.apex, dir, hit, wb, &sum, vec3<u32>(job.e.w * 9u + job.k, b, q));
                 } else {
-                    missing += bounce_gather(job.surf.apex, dir, hit, wb, &sum, job.bounces);
+                    lack = bounce_gather(job.surf.apex, dir, hit, wb, &sum, job.bounces);
+                    missing += lack;
                 }
+                ind_dir_ray(dir, job.surf.normal, wb, hit.mesh == NONE, lack, before, sum);
             }
         }
     }

@@ -3621,9 +3621,9 @@ impl InstancedRenderer {
         let (b, a): (&[u32], &[u32]) =
             (bytemuck::cast_slice(&before), bytemuck::cast_slice(&after));
         let info: &[u32] = bytemuck::cast_slice(&info);
-        // Per slot 9 samples × 5 channels, each (r, g) and (b, bounces held)
-        // as halves.
-        let per = 9 * 5 * 2;
+        // Per slot 9 samples × 6 channels, each (r, g) and (b, bounces held)
+        // as halves; the sixth the directional estimate (M27), not compared.
+        let per = 9 * 6 * 2;
         let rgb = |w: &[u32], k: usize| {
             let lo = half_pair(w[k]);
             [lo[0], lo[1], half_pair(w[k + 1])[0]]
@@ -3634,6 +3634,10 @@ impl InstancedRenderer {
             let first = slot as usize * per;
             let (mut change, mut value) = (0.0f32, 0.0f32);
             for k in (first..first + per).step_by(2) {
+                // Channel 5 of each sample: the directional estimate.
+                if (k - first) / 2 % 6 == 5 {
+                    continue;
+                }
                 let (x, y) = (rgb(b, k), rgb(a, k));
                 for c in 0..3 {
                     change = change.max((x[c] - y[c]).abs());

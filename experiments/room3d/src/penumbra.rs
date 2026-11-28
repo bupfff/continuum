@@ -104,6 +104,7 @@ pub fn case(ground: f32, with_cube: bool, area_texels: bool, spread: Option<bool
         area: None,
         area_texels: Some(area_texels),
         area_spread: spread,
+        lobe: None,
         bounce_light: Some(false),
         far_rays: None,
         reference: Reference::Room,

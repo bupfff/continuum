@@ -340,19 +340,57 @@ scene.render.film_transparent = False
 scene.view_settings.view_transform = "Standard"
 scene.render.image_settings.file_format = "OPEN_EXR"
 scene.render.image_settings.color_depth = "32"
+# "passes" (a diagnostic): the diffuse and glossy passes too, each written
+# beside "out" as RGB f32 rows from the top (out + ".DiffDir", ...).
+passes = ("DiffDir", "DiffInd", "DiffCol", "GlossDir", "GlossInd", "GlossCol")
+if job.get("passes"):
+    vl = scene.view_layers[0]
+    for name in ("diffuse_direct", "diffuse_indirect", "diffuse_color", "glossy_direct", "glossy_indirect", "glossy_color"):
+        setattr(vl, "use_pass_" + name, True)
+    # Blender 5: a multilayer EXR is a media type, not a file format.
+    scene.render.image_settings.media_type = "MULTI_LAYER_IMAGE"
+    scene.render.image_settings.color_depth = "32"
 exr = job["out"] + ".exr"
 scene.render.filepath = exr
 bpy.ops.render.render(write_still=True)
+if job.get("passes"):
+    import OpenImageIO as oiio
+    import numpy as np
 
-image = bpy.data.images.load(exr)
-w, h = image.size
-px = list(image.pixels)
-out = bytearray()
-import struct
+    # Blender 5 writes each pass as its own part (subimage).
+    channels = {}
+    inp = oiio.ImageInput.open(exr)
+    part = 0
+    while inp.seek_subimage(part, 0):
+        spec = inp.spec()
+        data = inp.read_image(part, 0, 0, spec.nchannels, "float")
+        for k, n in enumerate(spec.channelnames):
+            channels[n] = data[:, :, k]
+        part += 1
+    inp.close()
 
-for y in range(h - 1, -1, -1):
-    row = px[4 * w * y : 4 * w * (y + 1)]
-    for x in range(w):
-        out += struct.pack("<3f", row[4 * x], row[4 * x + 1], row[4 * x + 2])
-open(job["out"], "wb").write(out)
-print("reference written", w, h)
+    long = {"DiffDir": "Diffuse Direct", "DiffInd": "Diffuse Indirect", "DiffCol": "Diffuse Color",
+            "GlossDir": "Glossy Direct", "GlossInd": "Glossy Indirect", "GlossCol": "Glossy Color",
+            "Combined": "Combined"}
+
+    def rgb(p):
+        planes = [next(v for n, v in channels.items() if n.endswith("." + long[p] + "." + c)) for c in "RGB"]
+        return np.ascontiguousarray(np.stack(planes, axis=-1), dtype="<f4").tobytes()
+
+    for p in passes:
+        open(job["out"] + "." + p, "wb").write(rgb(p))
+    open(job["out"], "wb").write(rgb("Combined"))
+    print("passes written", sorted(channels))
+else:
+    image = bpy.data.images.load(exr)
+    w, h = image.size
+    px = list(image.pixels)
+    out = bytearray()
+    import struct
+
+    for y in range(h - 1, -1, -1):
+        row = px[4 * w * y : 4 * w * (y + 1)]
+        for x in range(w):
+            out += struct.pack("<3f", row[4 * x], row[4 * x + 1], row[4 * x + 2])
+    open(job["out"], "wb").write(out)
+    print("reference written", w, h)

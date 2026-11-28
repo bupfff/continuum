@@ -1020,12 +1020,12 @@ pub(crate) const VC_SHADE_EDGES_BINDINGS: &[u32] = &[
 /// Bounce light's samples through hardware ray queries (M14 gate 10): no
 /// compute hierarchy (0, 9, 10, 25, 26), the acceleration structure (32).
 pub(crate) const HW_VC_BAKE_INDIRECT_BINDINGS: &[u32] = &[
-    2, 3, 8, 23, 24, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 52, 54, 55, 56, 57, 58,
+    0, 2, 3, 8, 23, 24, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 52, 54, 55, 56, 57, 58,
     64, 73, 74, 75,
 ];
 /// The same with movers (M22): their structure too.
 pub(crate) const HW_VC_BAKE_INDIRECT_MOVERS_BINDINGS: &[u32] = &[
-    2, 3, 8, 23, 24, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 52, 54, 55, 56, 57, 58,
+    0, 2, 3, 8, 23, 24, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 52, 54, 55, 56, 57, 58,
     59, 64, 73, 74, 75,
 ];
 /// Sky samples through hardware ray queries (M5 gate 13).

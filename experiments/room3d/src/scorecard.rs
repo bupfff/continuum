@@ -93,6 +93,9 @@ pub struct Case {
     pub area_texels: Option<bool>,
     /// `CacheOptions::area_spread` instead of the default (M26 gate 1).
     pub area_spread: Option<bool>,
+    /// `CacheOptions::lobe_light` and `dielectric_exact` instead of the
+    /// defaults (M27 gate 1).
+    pub lobe: Option<bool>,
     /// Bounce light (`RendererOptions::bounce`) instead of the default.
     pub bounce_light: Option<bool>,
     /// `CacheOptions::far_rays` instead of the default (M23 gate 1).
@@ -177,6 +180,10 @@ impl Case {
         }
         if let Some(a) = self.area_spread {
             cache_options.area_spread = a;
+        }
+        if let Some(l) = self.lobe {
+            cache_options.lobe_light = l;
+            cache_options.dielectric_exact = l;
         }
         if let Some(f) = self.far_rays {
             cache_options.far_rays = f;
@@ -354,6 +361,7 @@ pub fn gltf_case(
         area: None,
         area_texels: None,
         area_spread: None,
+        lobe: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Gltf {
@@ -410,6 +418,7 @@ pub fn field_case() -> Case {
         area: None,
         area_texels: None,
         area_spread: None,
+        lobe: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Field {
@@ -480,6 +489,7 @@ pub fn room_case(with_movers: bool) -> Case {
         area: None,
         area_texels: None,
         area_spread: None,
+        lobe: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Room,
