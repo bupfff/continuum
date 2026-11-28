@@ -91,6 +91,8 @@ pub struct Case {
     pub area: Option<(u32, bool)>,
     /// `CacheOptions::area_texels` instead of the default (M22 gate 9).
     pub area_texels: Option<bool>,
+    /// `CacheOptions::area_spread` instead of the default (M26 gate 1).
+    pub area_spread: Option<bool>,
     /// Bounce light (`RendererOptions::bounce`) instead of the default.
     pub bounce_light: Option<bool>,
     /// `CacheOptions::far_rays` instead of the default (M23 gate 1).
@@ -172,6 +174,9 @@ impl Case {
         }
         if let Some(a) = self.area_texels {
             cache_options.area_texels = a;
+        }
+        if let Some(a) = self.area_spread {
+            cache_options.area_spread = a;
         }
         if let Some(f) = self.far_rays {
             cache_options.far_rays = f;
@@ -348,6 +353,7 @@ pub fn gltf_case(
         one_level: None,
         area: None,
         area_texels: None,
+        area_spread: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Gltf {
@@ -403,6 +409,7 @@ pub fn field_case() -> Case {
         one_level: None,
         area: None,
         area_texels: None,
+        area_spread: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Field {
@@ -472,6 +479,7 @@ pub fn room_case(with_movers: bool) -> Case {
         one_level: None,
         area: None,
         area_texels: None,
+        area_spread: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Room,

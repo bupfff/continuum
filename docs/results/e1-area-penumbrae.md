@@ -79,13 +79,46 @@ Output: `experiments/room3d/out/e1_penumbra.out`, `e1_penumbra_g8.out`.
   - No view showed a close contact shadow under a large light. E6 (an
     adversarial scorecard row) would have.
 
+## The fix, in development (for M26 G1)
+
+`CacheOptions::area_spread`, three steps, each measured on this scene
+(`e1_penumbra_dev`, band from Cycles, then the largest difference from
+Cycles' share along the row):
+
+| Step | Band | Row |
+|---|---|---|
+| Before (the default) | 34.60% | 0.418 |
+| Light points spread: a 64-point Latin hypercube, one ray per quadrant for each point, weighted equally | 22.71% | 0.218 |
+| Weighted by form factor, normalized per point (four rays) | 6.64% | 0.076 |
+| Weighted by form factor, pooled over the texel's 64 rays | 1.72% | 0.022 |
+| Pooled, and on a flat texel the cone's value kept while the rays agree with it within 0.04 (blend to 0.08) | **0.43%** | **0.007** |
+| Cones alone | 0.43% | 0.007 |
+
+How each step was found:
+- **Equal weights.** They estimate the rectangle's visible area, not its
+  light: the near part of the panel, which the cube hides first, carries
+  more light. A Python model of the estimator with exact integration
+  (scratch, not kept) gave 0.156 against a true 0.277 at one pixel, as
+  the GPU did.
+- **Normalizing per point.** An average of four-ray ratios is biased
+  when visibility and weight correlate within a point's rays. The GPU
+  matched the model only once pooled.
+- **The pooled residual is the pattern's own error.** In the model, over
+  75 band points, the share's RMS error is 0.0093 (largest 0.025). A
+  Hammersley set gives 0.0089, and other lattice multipliers 0.010–0.012.
+  At a mean band share near 0.5, that is the 1.7% measured.
+- **The cone kept.** The cone is computed anyway and is exact at the
+  texel's centre up to its bins. Where the rays agree with it within
+  their sampling error, the centre stands for the texel. Where they
+  differ by more, the texel's area really differs from its centre
+  (shadow detail inside it, or a coarse cone dark over a boulder field,
+  M25's case), and the rays take over. Curved texels keep the rays (M22
+  G10's reason: their centre's normal does not stand for them).
+
+The old path (`area_spread` off) is unchanged bit for bit: the default
+still measures 34.60%.
+
 ## Next
 
-A gate (M26 G1) for an area estimator that samples the light well at
-every mip:
-- 64 distinct light points a texel instead of four (one per quadrant
-  for each point, offset in a Latin-hypercube pattern);
-- each ray weighted by its point-to-light form factor;
-- this scene's band as a criterion, beside M25's rise and the scorecard.
-
-Separately, the cone run before an area texel's rays is wasted work.
+M26 G1 gates the candidate as the default: this scene's band (at most
+1.5%), M25's rise, the scorecard against Cycles, and speed.

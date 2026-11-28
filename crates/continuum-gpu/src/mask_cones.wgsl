@@ -3371,6 +3371,12 @@ fn area_flat() -> bool {
     return (vc.extra.y & 0x20000000u) != 0u;
 }
 
+// `CacheOptions::area_spread` (extra.y bit 23): a texel's 64 rays spread
+// over the light, each counted by its form factor (M26 gate 1).
+fn area_spread() -> bool {
+    return (vc.extra.y & 0x800000u) != 0u;
+}
+
 // Point `i` (of 16, 4 × 4) of texel `t`, placed on the surface as a texel's
 // centre is; `surface_inside` says whether it lies on the surface.
 fn area_point(t: PageTexel, i: u32) -> TexelSurface {

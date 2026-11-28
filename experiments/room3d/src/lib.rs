@@ -4,6 +4,7 @@
 pub mod cycles;
 pub mod field;
 pub mod outdoor;
+pub mod penumbra;
 pub mod rocks;
 pub mod scorecard;
 pub mod showcase;

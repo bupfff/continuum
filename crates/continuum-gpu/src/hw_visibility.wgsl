@@ -1623,8 +1623,9 @@ fn hw_vc_bake_wide(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
 // cone's ratio (with `light_ratio`; else the points' mean light replaces
 // the value). A texel none of whose points faces the light, or that does
 // not curve (`area_curved`), keeps the cone's.
-var<workgroup> area_sums: array<vec3<f32>, 64>;
+var<workgroup> area_sums: array<vec4<f32>, 64>;
 var<workgroup> area_curves: atomic<u32>;
+var<workgroup> area_w: array<f32, 64>;
 
 @compute @workgroup_size(64)
 fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
@@ -1651,22 +1652,46 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
     }
     workgroupBarrier();
     let curved = atomicLoad(&area_curves) == 1u || area_flat();
-    // x: the visible light, y: the unshadowed light, z: points on the
-    // surface (each lane a quarter of its point).
-    var acc = vec3<f32>(0.0);
+    // x: the rays' visible weight, y: their whole weight, z: points on the
+    // surface (each lane a quarter of its point), w: the points' unshadowed
+    // light (a quarter each lane). Without `area_spread` a ray weighs a
+    // quarter of its point's unshadowed light; with it, its form factor to
+    // its patch of the light, pooled over the texel's 64 rays (a share
+    // normalized per point from its four rays is biased: E1's band 6.64%
+    // from Cycles, pooled 1.72%; development for M26 gate 1).
+    var acc = vec4<f32>(0.0);
+    let spread = area_spread() && !is_sphere(r);
     if (listed && t.inside && curved) {
         let s = area_point(t, li / 4u);
         if (s.ok && surface_inside) {
             acc.z = 0.25;
             let seen = unshadowed_rect(s.apex, s.normal, r) * spot_falloff(r, normalize(s.apex - light_center(r)));
             if (seen > 0.0) {
+                acc.w = 0.25 * seen;
                 let q = li % 4u;
-                let target_p = r.corner.xyz + r.edge_u.xyz * (0.25 + 0.5 * f32(q & 1u)) + r.edge_v.xyz * (0.25 + 0.5 * f32(q >> 1u));
+                let p = li / 4u;
+                // Spread (M26 gate 1): one ray in each quadrant for every
+                // point, the texel's 64 at distinct rows (u) and columns
+                // (v) of a 64 × 64 grid over the light (a Latin hypercube);
+                // else the same 2×2 for every point.
+                var uv = vec2<f32>(0.25 + 0.5 * f32(q & 1u), 0.25 + 0.5 * f32(q >> 1u));
+                if (spread) {
+                    let iu = (q & 1u) * 32u + 2u * p + (q >> 1u);
+                    let iv = (q >> 1u) * 32u + 2u * ((p * 5u) % 16u) + (q & 1u);
+                    uv = (vec2<f32>(f32(iu), f32(iv)) + 0.5) / 64.0;
+                }
+                let target_p = r.corner.xyz + r.edge_u.xyz * uv.x + r.edge_v.xyz * uv.y;
                 let o = s.apex + s.normal * surface_offset(length(s.apex));
                 let d = target_p - o;
                 let dist = length(d);
-                acc.y = 0.25 * seen;
-                if (hw_segment_open_but(o, d / dist, dist * 0.999, NONE)) { acc.x = 0.25 * seen; }
+                let dir = d / dist;
+                var weight = 0.25 * seen;
+                if (spread) {
+                    let nl = normalize(cross(r.edge_u.xyz, r.edge_v.xyz));
+                    weight = max(dot(s.normal, dir), 0.0) * abs(dot(nl, dir)) / (dist * dist);
+                }
+                acc.y = weight;
+                if (weight > 0.0 && hw_segment_open_but(o, dir, dist * 0.999, NONE)) { acc.x = weight; }
             }
         }
     }
@@ -1679,7 +1704,23 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
     if (li == 0u && listed && t.inside && curved && area_sums[0].y > 0.0) {
         let total = area_sums[0];
         let ratio = clamp(total.x / total.y, 0.0, 1.0);
-        pool[pool_at(t.e.w * PAGE_TEXELS + k, l)] = select(total.x / max(total.z, 1e-6), ratio, vc.sky.w == 1u);
+        let at = pool_at(t.e.w * PAGE_TEXELS + k, l);
+        let shares = vc.sky.w == 1u;
+        let unshadowed = total.w / max(total.z, 1e-6);
+        var value = select(ratio * unshadowed, ratio, shares);
+        // With `area_spread`, on a flat texel the cone's value (in the pool
+        // since `vc_bake`) stands while the rays agree with it within their
+        // own sampling error (64 rays over a large light: at most about
+        // 0.04 of its share in E1's development): the cone is the more
+        // precise at the texel's centre, and the rays take over only where
+        // the texel's area really differs from its centre (shadow detail
+        // within it, a coarse cone dark over a boulder field).
+        if (spread && atomicLoad(&area_curves) == 0u) {
+            let cone = pool[at];
+            let scale = select(max(unshadowed, 1e-9), 1.0, shares);
+            value = mix(cone, value, smoothstep(0.04, 0.08, abs(value - cone) / scale));
+        }
+        pool[at] = value;
     }
 }
 

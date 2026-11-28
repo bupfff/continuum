@@ -265,6 +265,15 @@ pub struct CacheOptions {
     /// most half as bright as settled; the room 6.52% → 6.12% from Cycles,
     /// the field from above 12.18% → 11.67%).
     pub area_flat: bool,
+    /// With `area_texels`: each of a texel's 16 points traces its four rays
+    /// to its own points of the light, one in each quadrant, offset so the
+    /// texel's 64 rays meet the light at 64 distinct rows and columns, and
+    /// each ray counts by its form factor to the light. Without it every
+    /// point traces to the same 2×2 of the light, equally weighted, and on
+    /// a fine texel (whose points nearly coincide) a large light's soft
+    /// shadow comes out as four hard ones (`docs/results/e1-area-penumbrae.md`:
+    /// the penumbra 34.60% from Cycles, cones 0.43%). Rectangle lights only.
+    pub area_spread: bool,
     /// Far bounce hits lit by rays (M23 gate 1): with one bounce, a hit whose
     /// footprint asks for its chart's top mip (a distant boulder) reads no
     /// page; its direct light is the unshadowed light at the hit times one
@@ -489,6 +498,7 @@ impl Default for CacheOptions {
             area_texels: true,
             area_mips: 10,
             area_flat: true,
+            area_spread: false,
             far_rays: false,
             last_rays: false,
             far_samples: false,
@@ -2722,8 +2732,8 @@ impl VirtualCache {
     /// and the cache's flags: settling (8), `sky_lag` (9), `bounce_rest`
     /// (10), rays a bin (11–13), area texels (14), `far_rays` (15),
     /// `last_rays` (16), `far_samples` (17), the hits' mip offset (18–20),
-    /// `hit_rays` (21), `one_level` (22), `area_mips` (24–28), `area_flat`
-    /// (29).
+    /// `hit_rays` (21), `one_level` (22), `area_spread` (23), `area_mips`
+    /// (24–28), `area_flat` (29).
     fn extra_y(&self) -> u32 {
         let o = &self.options;
         let hw = self.bounce_rays;
@@ -2740,6 +2750,7 @@ impl VirtualCache {
             | ((bounce_flag("hit_rays", o.hit_rays) && hw) as u32) << 21
             | ((bounce_flag("one_level", o.one_level) && hw) as u32) << 22
             | area_mips(o.area_mips).min(31) << 24
+            | (bounce_flag("area_spread", o.area_spread) as u32) << 23
             | (bounce_flag("area_flat", o.area_flat) as u32) << 29
     }
 
