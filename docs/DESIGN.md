@@ -2071,11 +2071,15 @@ History lives in git and `docs/results/`; the plan below.
   rays a bounce bin), M25 G1 (flat coarse texels average their area: no
   dark band flying up); a small light outside the scene counts as a sun
   (`docs/results/m23-settling.md`).
-- **Next:** (a) the rest of Sponza's gap is its specular layer (diffuse
-  only, both renderers: 15.6% against 24.3%): the drape's specular 15×
-  under Cycles', the floor's 2–3× over (`m23-settling.md`, end); (b) after
-  a 40 m rise the field takes ~2,800 frames to settle (distant boulders
-  each take a page); (c) BrainStem's moving frames (34 ms, p99 94 ms).
+- **Next (the review's order, `docs/REVIEW.md` §8–9, taken 2026-11-28):**
+  (1) E1, area texels' penumbrae (a fixed 2×2 of light points may step
+  soft shadows on fine texels of charts under 5 m), with Sponza's specular
+  layer (the drape 15× under Cycles', the floor 2–3× over;
+  `m23-settling.md`, end); (2) E2, time to accuracy in the scorecard; (3)
+  E3, cones against rays, then E7, the paradigm and README claims; (4)
+  E4, the error-first dial; (5) E5, BrainStem's moving frames (34 ms, p99
+  94 ms), attended. E6 (an adversarial row) and E8 (literature) alongside;
+  the field's slow settling after a rise folds into E2.
 - **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
   changes alone and short first, read `gpuEvent-*.ips` after one. The
   user runs `dist/Continuum Viewer.app`: rebuild it after viewer changes
@@ -2084,6 +2088,8 @@ History lives in git and `docs/results/`; the plan below.
   zsh does not word-split `$var`. This device's GPU timestamps arrive out
   of order, so the bake budget runs on the 11 ms frame cap.
 
+- **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
+  (§9) into phase 1, starting with E1.
 - **Decided 2026-11-22 night (the user):** finish M23 (far bounce hits
   without pages, so the field settles), then update the repository and its
   README (a new or improved layout, newer GIFs and diagrams), then go on
