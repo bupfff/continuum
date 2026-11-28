@@ -272,7 +272,11 @@ pub struct CacheOptions {
     /// point traces to the same 2×2 of the light, equally weighted, and on
     /// a fine texel (whose points nearly coincide) a large light's soft
     /// shadow comes out as four hard ones (`docs/results/e1-area-penumbrae.md`:
-    /// the penumbra 34.60% from Cycles, cones 0.43%). Rectangle lights only.
+    /// the penumbra 34.60% from Cycles, cones 0.43%). The rays' weights
+    /// pool over the texel, and on a flat texel the cone's value stands
+    /// while the rays agree with it within their sampling error. On by
+    /// default (M26 gate 1: E1's penumbra 0.43%, the scorecard unchanged
+    /// within 0.03 points, frames 0.990–1.026×). Rectangle lights only.
     pub area_spread: bool,
     /// Far bounce hits lit by rays (M23 gate 1): with one bounce, a hit whose
     /// footprint asks for its chart's top mip (a distant boulder) reads no
@@ -498,7 +502,7 @@ impl Default for CacheOptions {
             area_texels: true,
             area_mips: 10,
             area_flat: true,
-            area_spread: false,
+            area_spread: true,
             far_rays: false,
             last_rays: false,
             far_samples: false,
