@@ -7,7 +7,7 @@ normal (m_n) and along the mirror direction's tangential part (m_t).
 Radiance linear in direction, L(l) = A + B·l, then reflects as
 A + B·(m_n n + m_t t) exactly. By importance sampling the GGX distribution
 with 4,096 Hammersley samples (as `dfg_table.py`). Prints WGSL for
-`mask_cones.wgsl`'s `LOBE` table.
+the fourth term of `brdf_table.py`'s `BRDF` table.
 
     python3 scripts/lobe_table.py > table.wgsl
 """

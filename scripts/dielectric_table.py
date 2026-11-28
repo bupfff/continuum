@@ -4,7 +4,7 @@ dielectric's exact Fresnel at index 1.5 over the same with Schlick's at
 F0 = 0.04 (F0 × A + B from `DFG`). Schlick's curve is 10–27% low between
 45° and 65°, and Cycles' Principled BSDF is exact: Sponza's surfaces
 reflected 10–20% less than Cycles' glossy colour. Prints WGSL for
-`mask_cones.wgsl`'s `DIELECTRIC_FIX` table.
+the third term of `brdf_table.py`'s `BRDF` table.
 
     python3 scripts/dielectric_table.py > table.wgsl
 """

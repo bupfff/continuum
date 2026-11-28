@@ -528,7 +528,7 @@ pub fn settle(
     camera: Camera,
     view: &wgpu::TextureView,
     cap_s: f64,
-    mut on_frame: impl FnMut(&Renderer, usize, f64),
+    mut on_frame: impl FnMut(&mut Renderer, usize, f64),
 ) -> Option<(usize, f64)> {
     let start = Instant::now();
     let mut stamps = Vec::new();
@@ -567,6 +567,53 @@ pub fn settle(
     unreachable!()
 }
 
+/// Wall-clock marks (seconds) for time to accuracy from cold (E2,
+/// `docs/REVIEW.md` §8).
+pub const MARKS: [f64; 4] = [0.25, 1.0, 4.0, 16.0];
+/// Marks after the motion stops.
+pub const AFTER_MARKS: [f64; 3] = [0.25, 1.0, 4.0];
+
+/// Relative RMSE with both images clamped at 4× the reference's mean (as
+/// the scorecard scores against Cycles).
+pub fn clamped_rmse(image: &[[f32; 3]], reference: &[[f32; 3]]) -> f64 {
+    let m =
+        reference.iter().flatten().map(|&x| x as f64).sum::<f64>() / (3 * reference.len()) as f64;
+    let cap = (4.0 * m) as f32;
+    let clamp = |v: &[[f32; 3]]| v.iter().map(|c| c.map(|x| x.min(cap))).collect::<Vec<_>>();
+    relative_rmse(&clamp(image), &clamp(reference))
+}
+
+/// The 99th percentile of the pixels' luminance error over the reference's
+/// mean luminance: what a low mean can hide.
+pub fn p99_error(image: &[[f32; 3]], reference: &[[f32; 3]]) -> f64 {
+    let lum = |c: &[f32; 3]| (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) as f64;
+    let m = reference.iter().map(lum).sum::<f64>() / reference.len().max(1) as f64;
+    let mut e: Vec<f64> = image
+        .iter()
+        .zip(reference)
+        .map(|(a, b)| (lum(a) - lum(b)).abs())
+        .collect();
+    e.sort_by(f64::total_cmp);
+    e[((e.len() as f64 * 0.99) as usize).min(e.len().saturating_sub(1))] / m.max(1e-12)
+}
+
+/// A `W`×`H` image averaged 2×2 to `QW`×`QH` (to meet Cycles' references).
+pub fn halve(image: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    (0..QW * QH)
+        .map(|i| {
+            let (x, y) = (i % QW, i / QW);
+            let mut sum = [0.0f32; 3];
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let c = image[((2 * y + dy) * W + 2 * x + dx) as usize];
+                    (0..3).for_each(|k| sum[k] += c[k] / 4.0);
+                }
+            }
+            sum
+        })
+        .collect()
+}
+
 pub struct Speed {
     pub load_min: f64,
     pub under_1: Option<(usize, f64)>,
@@ -577,6 +624,17 @@ pub struct Speed {
     pub stop_error: f64,
     pub resettled: Option<(usize, f64)>,
     pub gpu_mb: f64,
+    /// From cold (E2): at each of `MARKS`, the error against the settled
+    /// image (clamped relative RMSE, 99th-percentile pixel); 0 once
+    /// settled.
+    pub cold: Vec<(f64, f64, f64)>,
+    /// After the motion stops: the same at the stop (0) and at each of
+    /// `AFTER_MARKS`.
+    pub after: Vec<(f64, f64, f64)>,
+    /// The stop's images at `QW`×`QH` (at the stop, at each of
+    /// `AFTER_MARKS`, settled), for Cycles' reference.
+    pub after_small: Vec<(f64, Vec<[f32; 3]>)>,
+    pub settled_small: Vec<[f32; 3]>,
 }
 
 pub fn speed(case: &Case, run_start: Instant) -> Speed {
@@ -593,12 +651,34 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
     let pixels = (W * H) as f64;
     case.pose(&mut r, 0.0);
     let mut under_1 = None;
+    let mut marked: Vec<(f64, Vec<[f32; 3]>)> = Vec::new();
     let settled = settle(&mut r, case.camera, &view, cap, |r, f, t| {
         let share = r.stats().map_or(1.0, |s| s.fallback_pixels as f64 / pixels);
         if under_1.is_none() && f > 4 && share < 0.01 {
             under_1 = Some((f, t));
         }
+        // Time to accuracy (E2): the image at each mark passed.
+        while marked.len() < MARKS.len() && t >= MARKS[marked.len()] {
+            let image = r.read_colors();
+            marked.push((MARKS[marked.len()], image));
+        }
     });
+    let settled_cold = r.read_colors();
+    let cold = MARKS
+        .iter()
+        .map(|&mark| {
+            marked
+                .iter()
+                .find(|(m, _)| *m == mark)
+                .map_or((mark, 0.0, 0.0), |(_, image)| {
+                    (
+                        mark,
+                        clamped_rmse(image, &settled_cold),
+                        p99_error(image, &settled_cold),
+                    )
+                })
+        })
+        .collect();
     let mut times = Vec::new();
     for _ in 0..60 {
         let t = Instant::now();
@@ -704,9 +784,42 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
     );
     let stopped = case.camera_at(1.0);
     let at_stop = r.read_colors();
-    let resettled = settle(&mut r, stopped, &view, 0.5 * cap, |_, _, _| {});
+    let mut marked: Vec<(f64, Vec<[f32; 3]>)> = Vec::new();
+    let resettled = settle(&mut r, stopped, &view, 0.5 * cap, |r, _, t| {
+        while marked.len() < AFTER_MARKS.len() && t >= AFTER_MARKS[marked.len()] {
+            let image = r.read_colors();
+            marked.push((AFTER_MARKS[marked.len()], image));
+        }
+    });
     let settled_image = r.read_colors();
     let stop_error = relative_rmse(&at_stop, &settled_image);
+    let after = std::iter::once((
+        0.0,
+        clamped_rmse(&at_stop, &settled_image),
+        p99_error(&at_stop, &settled_image),
+    ))
+    .chain(AFTER_MARKS.iter().map(|&mark| {
+        marked
+            .iter()
+            .find(|(m, _)| *m == mark)
+            .map_or((mark, 0.0, 0.0), |(_, image)| {
+                (
+                    mark,
+                    clamped_rmse(image, &settled_image),
+                    p99_error(image, &settled_image),
+                )
+            })
+    }))
+    .collect();
+    let settled_small = halve(&settled_image);
+    let mut after_small = vec![(0.0, halve(&at_stop))];
+    for &mark in &AFTER_MARKS {
+        let image = marked
+            .iter()
+            .find(|(m, _)| *m == mark)
+            .map_or(settled_small.clone(), |(_, i)| halve(i));
+        after_small.push((mark, image));
+    }
     // Development: `SC_SAVE_STOP=1` saves both (out/scorecard).
     if std::env::var_os("SC_SAVE_STOP").is_some() {
         let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("out/scorecard");
@@ -740,6 +853,10 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
         stop_error,
         resettled,
         gpu_mb: r.gpu_bytes() as f64 / 1e6,
+        cold,
+        after,
+        after_small,
+        settled_small,
     }
 }
 
@@ -1129,6 +1246,22 @@ fn settle_pair(sides: &mut [Side; 2], camera: Camera, cap: f64) {
     }
 }
 
+/// Each side's settling time from `starts` cold starts, side by side as
+/// [`speed_pair`]'s warm-up (fresh renderers each time; seconds, `None`
+/// where a side did not settle within `cap`). Short settles move 1.15–1.33×
+/// between sides from one start (M27 gate 1).
+pub fn settle_pair_times(a: &Case, b: &Case, cap: f64, starts: usize) -> [Vec<Option<f64>>; 2] {
+    let mut times = [Vec::new(), Vec::new()];
+    for _ in 0..starts {
+        let mut sides = [Side::new(a), Side::new(b)];
+        settle_pair(&mut sides, a.camera, cap);
+        for (k, s) in sides.iter().enumerate() {
+            times[k].push(s.settled.map(|(_, t)| t));
+        }
+    }
+    times
+}
+
 /// [`speed_capped`] for two configurations of a scene measured side by side
 /// (M22 gate 7): both renderers alive, frames alternated, so the machine's
 /// heat weighs on both alike. Warm-up and settling count each renderer's own
@@ -1202,6 +1335,10 @@ pub fn speed_pair_passes(
             stop_error: relative_rmse(&at_stop[k], &settled_image),
             resettled: resettled[k],
             gpu_mb: sides[k].r.gpu_bytes() as f64 / 1e6,
+            cold: Vec::new(),
+            after: Vec::new(),
+            after_small: Vec::new(),
+            settled_small: Vec::new(),
         }
     })
 }

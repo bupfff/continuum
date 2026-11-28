@@ -3,7 +3,7 @@ visibility): for n·v and roughness on a 32 × 32 grid (both 0 to 1; α =
 roughness²; n·v at least 0.001, roughness at least 0.02), the directional
 albedo's two terms A and B (albedo = F0 × A + F90 × B, Schlick's Fresnel),
 by importance sampling the GGX distribution with 4,096 Hammersley samples.
-Prints WGSL for `mask_cones.wgsl`'s `DFG` table.
+Its rows are the first two terms of `brdf_table.py`'s `BRDF` table.
 
     python3 scripts/dfg_table.py > table.wgsl
 """

@@ -70,6 +70,7 @@ fn main() -> std::io::Result<()> {
         say(format!(
             "## Speed ({W}×{H}, `Renderer` defaults)\n\n| Scene | Load before | Warm-up: under 1% / settled | Settled frame (median, p90) | Motion frame (median, p99) | Without page in motion (mean, worst) | Stop vs settled | Settles again | GPU memory |\n|---|---|---|---|---|---|---|---|---|"
         ));
+        let mut speeds = Vec::new();
         for (_, build) in &builds {
             let case = build();
             let s = speed(&case, run_start);
@@ -88,6 +89,49 @@ fn main() -> std::io::Result<()> {
                 100.0 * s.stop_error,
                 opt(s.resettled),
                 s.gpu_mb
+            ));
+            speeds.push((case.name, s));
+        }
+        // Time to accuracy (E2, `docs/REVIEW.md` §8): the speed runs' images
+        // at wall-clock marks against their own settled images, and after
+        // the motion against Cycles at the stop (ours halved to Cycles'
+        // size; Cycles' references are the quality half's, rendered now if
+        // missing, after every timed row).
+        say(format!(
+            "\n## Time to accuracy ({W}×{H}, the speed runs; clamped relative RMSE, 99th-percentile pixel in brackets)\n\n| Scene | From cold, against settled: {} | After the motion, against settled: at the stop, {} | After the motion, against Cycles: at the stop, {}, settled |\n|---|---|---|---|",
+            MARKS.map(|m| format!("{m} s")).join(" / "),
+            AFTER_MARKS.map(|m| format!("{m} s")).join(" / "),
+            AFTER_MARKS.map(|m| format!("{m} s")).join(" / ")
+        ));
+        for (name, s) in &speeds {
+            let case = builds
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, b)| b())
+                .unwrap();
+            let pair = |v: &[(f64, f64, f64)]| {
+                v.iter()
+                    .map(|&(_, e, p)| format!("{:.1}% ({:.0}%)", 100.0 * e, 100.0 * p))
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            };
+            let cycles = match reference(&case, &out) {
+                Ok(c) => s
+                    .after_small
+                    .iter()
+                    .map(|(_, image)| format!("{:.1}%", 100.0 * clamped_rmse(image, &c)))
+                    .chain(std::iter::once(format!(
+                        "{:.1}%",
+                        100.0 * clamped_rmse(&s.settled_small, &c)
+                    )))
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+                Err(e) => format!("no reference ({e})"),
+            };
+            say(format!(
+                "| {name} | {} | {} | {cycles} |",
+                pair(&s.cold),
+                pair(&s.after)
             ));
         }
     }
