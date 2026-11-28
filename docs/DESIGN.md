@@ -2060,7 +2060,7 @@ estimates, and gates fail often, so treat them as ranges.
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-11-28, end of the nineteenth session, v0.3.2 + M23).**
+**Start here (updated 2026-11-28, twentieth session, v0.3.2 + M26).**
 History lives in git and `docs/results/`; the plan below.
 - **Now:** phase 1 (strengthen the basics), measured by the basics
   scorecard (`cargo run --release -p room3d --bin scorecard`). From
@@ -2070,12 +2070,16 @@ History lives in git and `docs/results/`; the plan below.
   hits lit by rays, hit requests queued, retries ticketed), M24 G1 (two
   rays a bounce bin), M25 G1 (flat coarse texels average their area: no
   dark band flying up); a small light outside the scene counts as a sun
-  (`docs/results/m23-settling.md`).
+  (`docs/results/m23-settling.md`). Then `docs/REVIEW.md` (an
+  architecture review) and E1: area texels drew a large light's soft
+  shadow as four hard ones on charts under 5 m; M26 G1 fixed it (the
+  penumbra 34.60% → 0.43% from Cycles, as cones; nothing else moved).
 - **Next (the review's order, `docs/REVIEW.md` §8–9, taken 2026-11-28):**
-  (1) E1, area texels' penumbrae (a fixed 2×2 of light points may step
-  soft shadows on fine texels of charts under 5 m), with Sponza's specular
-  layer (the drape 15× under Cycles', the floor 2–3× over;
-  `m23-settling.md`, end); (2) E2, time to accuracy in the scorecard; (3)
+  (1) Sponza's specular layer (the drape 15× under Cycles', the floor
+  2–3× over; `m23-settling.md`, end); (2) E2, time to accuracy in the
+  scorecard (also: since M25 G1, at a fixed bake budget the field
+  settles at frame 205, not 139, and the field from above not within
+  600; `m26-gate1.md`, caveats); (3)
   E3, cones against rays, then E7, the paradigm and README claims; (4)
   E4, the error-first dial; (5) E5, BrainStem's moving frames (34 ms, p99
   94 ms), attended. E6 (an adversarial row) and E8 (literature) alongside;

@@ -52,7 +52,7 @@ crossover between incremental work and recomputing.
 |---|---|---|
 | Primary visibility | one hardware ray a pixel; edge pixels four to eight more (M15) | M2 G2, M15 G1 |
 | Direct light, area lights, fine texels of large charts | one mask cone a texel and light (8×8 bins, continuous coverage) through the prefiltered hierarchy | M2–M4 |
-| Direct light, every other texel under a static light | 16 points × 4 hardware rays toward a fixed 2×2 of the light; overwrites the cone's value | M22 G10 (curved, top 3 mips), M25 G1 (all, top 10 mips) |
+| Direct light, every other texel under a static light | 16 points × 4 hardware rays toward a fixed 2×2 of the light; overwrites the cone's value (since M26 G1: 64 rays spread over the light, and a flat texel keeps the cone's value where the rays agree with it) | M22 G10 (curved, top 3 mips), M25 G1 (all, top 10 mips), M26 G1 |
 | Direct light, moving sun | cones on a lattice, ledger-bounded | M9 G6 |
 | Sky | 192 hemicube bins by hardware rays | M5 G13 |
 | Bounce | 192 bins × 2 hardware rays; hits lit by rays or read from pages two mips coarser | M22–M24 |
@@ -161,8 +161,12 @@ defensible only as "noise-free, and identical to a full recompute".
    with movers was about 5,000× loose per page (M9 G3). M0 found the
    actual error typically 5–10% of the bound. It works where it is used, but the
    README and §3.1 present it as the general mechanism. *Framing.*
-5. **The cone computed for nothing, and possibly coarser penumbrae.**
-   Suspected from the code, not yet measured. For a static light, every
+5. **The cone computed for nothing, and coarser penumbrae.** *Confirmed
+   by E1 and fixed by M26 G1 (2026-11-28): the penumbra was 34.60% from
+   Cycles against the cones' 0.43%, drawn as overlapping hard shadows;
+   with the texel's rays spread over the light and the cone kept where
+   they agree, 0.43%. The rest of this item is as first written:*
+   suspected from the code, not yet measured. For a static light, every
    area texel runs its cone, then overwrites the result with 16 points ×
    4 rays (`mask_cones.wgsl`, the `AREA_TAG` listing;
    `hw_visibility.wgsl`, `hw_vc_bake_area`). The four rays go to the same
@@ -248,7 +252,10 @@ cost scales?") with a qualified yes:
 
 ## 8. Proposed experiments, with criteria fixed in advance
 
-**E1 — area texels' penumbrae (development, a few hours).**
+**E1 — area texels' penumbrae (development, a few hours).** *Done
+2026-11-28: confirmed (80.6× the cones' error) and fixed by M26 G1. It is
+also a first data point for E3: on fine texels, a cone beat 64 hardware
+rays (0.43% against 1.72%), at no extra cost since it ran anyway.*
 - *Setup:* a close-up of a small object's contact shadow under a large
   rect light (for example a 0.5 m cube on a plane, a 2 m panel 1.5 m up,
   the view at mips 0–1). Three renders: the default, `area_mips: 0`

@@ -135,7 +135,11 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
   over its area (hardware rays) instead of its centre alone, so a distant
   boulder (one chart) is no longer lit or left dark by one point (the
   boulder field from above 13.83% → 10.41% from Cycles without bounce
-  light).
+  light). Since M26 gate 1 (`area_spread`, on by default) the texel's 64
+  rays spread over the light and count by form factor, and a flat
+  texel keeps its cone's value where the rays agree with it, so a large
+  light's soft shadow on a small object stays soft (it had come out as
+  four hard ones: `docs/results/e1-area-penumbrae.md`).
   The setting is a floor (samples can hold a bounce or so more). Not yet
   tried with streamed levels or movers.
 - **Materials.** `InstancedScene::geometry_materials` takes
