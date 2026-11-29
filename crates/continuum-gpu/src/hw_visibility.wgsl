@@ -1935,8 +1935,13 @@ struct ErrSample {
 };
 
 fn err_sample(p: vec3<f32>, n: vec3<f32>, l: u32, li: u32) -> ErrSample {
-    let gu = (f32(li % 8u) + 0.5) / 8.0;
-    let gv = (f32(li / 8u) + 0.5) / 8.0;
+    return err_sample_at(p, n, l, vec2<f32>(f32(li % 8u) + 0.5, f32(li / 8u) + 0.5) / 8.0);
+}
+
+// `err_sample` at grid point `g` (0 to 1 each way) of light `l`.
+fn err_sample_at(p: vec3<f32>, n: vec3<f32>, l: u32, g: vec2<f32>) -> ErrSample {
+    let gu = g.x;
+    let gv = g.y;
     let r = lights[l];
     var y = r.corner.xyz + r.edge_u.xyz * gu + r.edge_v.xyz * gv;
     var facing = 1.0;
@@ -2166,6 +2171,111 @@ fn hw_vc_error_shares_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(loca
         }
     }
     err_reduce(k, li);
+}
+
+// --- Deforming objects' shadows by rays (M33, `CacheOptions::lag_rays`). ---
+
+// Per light (the first eight): the region where deforming objects'
+// lighting lags their pose (lo, w 1 where there is one; hi), from the CPU
+// each frame. While they move, their shadows are not re-baked; a pixel in
+// a light's region takes that light's share from rays.
+@group(0) @binding(118) var<storage, read> lag_regions: array<vec4<f32>>;
+
+fn lag_region(l: u32, p: vec3<f32>) -> bool {
+    if (2u * l + 1u >= arrayLength(&lag_regions)) { return false; }
+    let lo = lag_regions[2u * l];
+    let hi = lag_regions[2u * l + 1u].xyz;
+    return lo.w > 0.5 && all(p >= lo.xyz) && all(p <= hi);
+}
+
+// Light `l`'s shadowed share at `p` (offset off its surface; normal `n`) by
+// hardware rays through the scene's structure and the movers': one ray to
+// the middle of a light under 1° across (a sun), a 2 × 2 grid over one
+// under 2°, 4 × 4 over a larger one, each ray weighted by its unshadowed
+// light (as `hw_vc_error_shares`).
+fn lag_share(p: vec3<f32>, n: vec3<f32>, l: u32) -> f32 {
+    let r = lights[l];
+    let size = select(max(length(r.edge_u.xyz), length(r.edge_v.xyz)), 2.0 * r.edge_u.x, is_sphere(r));
+    let far = length(light_center(r) - p);
+    let side = select(select(4u, 2u, size < 0.035 * far), 1u, size < 0.0175 * far);
+    var seen = 0.0;
+    var whole = 0.0;
+    for (var i = 0u; i < side * side; i++) {
+        let q = err_sample_at(p, n, l, vec2<f32>(f32(i % side) + 0.5, f32(i / side) + 0.5) / f32(side));
+        if (q.g <= 0.0) { continue; }
+        whole += q.g;
+        let t = q.t * (1.0 - 1e-4);
+        if (hw_segment_open(p, q.w, t) && hw_movers_open(p, q.w, t)) { seen += q.g; }
+    }
+    return select(1.0, seen / whole, whole > 0.0);
+}
+
+// One invocation per pixel, after shading and anti-aliasing: a pixel
+// showing a page, in a light's lag region, has that light's share from
+// rays at its own point instead of the page's (its other lights', its sky
+// and bounce light the page's), its colour changed by the difference
+// those terms make (as `vc_error_probes`). With `light_ratio` only.
+@compute @workgroup_size(8, 8)
+fn hw_vc_lag_rays(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    lane = li;
+    let w = u32(camera.params.x);
+    let h = u32(camera.params.y);
+    if (gid.x >= w || gid.y >= h || vc.sky.w != 1u) { return; }
+    let count = min(arrayLength(&lights), 8u);
+    // Nothing lags: nothing to do.
+    var lagging = false;
+    for (var l = 0u; l < count; l++) {
+        if (2u * l < arrayLength(&lag_regions) && lag_regions[2u * l].w > 0.5) { lagging = true; }
+    }
+    if (!lagging) { return; }
+    let pixel = gid.y * w + gid.x;
+    let dir = camera_dir(gid);
+    let hit = recorded_hit(pixel, dir);
+    if (hit.mesh == NONE || vis[pixel].w != 0u) { return; }
+    let surface = camera.eye.xyz + dir * hit.distance;
+    var any = false;
+    for (var l = 0u; l < count; l++) {
+        if (lag_region(l, surface)) { any = true; }
+    }
+    if (!any) { return; }
+    let c = tri_vchart[hit.tri];
+    let uv = chart_uv(hit.mesh, hit.tri, surface);
+    let wanted = min(vc_mip(hit.distance) + u32(albedo[hit.mesh].w), vc_top_mip(c, hit.mesh));
+    let f = vc_find_shown(hit.mesh, c, uv, wanted);
+    if (!f.found || f.guess) { return; }
+    let point = surface + hit.normal * surface_offset(hit.distance);
+    let facing = shading_normal(hit.mesh, hit.tri, surface, -dir);
+    // The rays' shares first: where they agree with the page's (both lit,
+    // both shadowed: most of the region), the pixel stands as shaded.
+    var differs = false;
+    for (var l = 0u; l < 8u; l++) {
+        var share = 1.0;
+        if (l < count) {
+            share = vc_bilinear(f.slot, f.r, l);
+            if (lag_region(l, surface)) {
+                let rays = lag_share(point, facing, l);
+                if (abs(rays - share) > 1e-3) { differs = true; }
+                share = rays;
+            }
+        }
+        err_probe_shares[l] = share;
+    }
+    if (!differs) { return; }
+    let normal = mapped_normal(hit.mesh, hit.tri, surface, facing, hit.distance, dir);
+    let base = surface_albedo(hit.mesh, hit.tri, surface, hit.distance, dir, hit.normal);
+    let mat = material_at(hit.mesh, hit.tri, surface, hit.normal, hit.distance, dir);
+    err_probe_sky = vc_bilinear(f.slot, f.r, arrayLength(&lights));
+    let a = vc_light_terms(false, f, point, normal, base, mat, dir);
+    let b = vc_light_terms(true, f, point, normal, base, mat, dir);
+    // As `vc_hit_color` combines them.
+    var diffuse = base;
+    if (mat.y >= 0.0) {
+        let ab = env_brdf(max(dot(normal, -dir), 1e-4), mat.y);
+        diffuse = base * (1.0 - mat.x) * (1.0 - (0.04 * ab.x + ab.y) * dielectric_fix(max(dot(normal, -dir), 1e-4), mat.y));
+    }
+    let shown = colors[pixel];
+    let changed = shown.xyz - (diffuse * (a[0] - b[0]) / 3.14159265 + (a[1] - b[1]));
+    colors[pixel] = vec4<f32>(max(changed, vec3<f32>(0.0)), shown.w);
 }
 
 // --- M13 gate 5: the coverage pass with exact culling, bin rays only near

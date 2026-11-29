@@ -318,6 +318,18 @@ pub struct CacheOptions {
     /// s; a closed room with movers 0.46 points further from Cycles, its
     /// pages holding the two explicit bounces their pixels ask for).
     pub request_split: bool,
+    /// Deforming objects' shadows by rays (M33): while a deforming object
+    /// takes new poses, its shadows are not re-baked (its catch-up waits
+    /// until it stops, and covers every box it swept); a pixel in the
+    /// region its lighting lags in, for a light, takes that light's share
+    /// from hardware rays at its own point (4 over a light under 2° across,
+    /// 16 over a larger one, through the scene's structure and the
+    /// movers'). Its sky and bounce light lag as before. With hardware ray
+    /// queries and `light_ratio`. Experimental (M33,
+    /// `docs/results/m33-development.md`): BrainStem's worst moving frames
+    /// 0.39×, its image at a stop 12% → 4% from settled; off by default (its
+    /// gate's bar on the moving median was not met).
+    pub lag_rays: bool,
     /// Capped cones handed to rays (M32): with the area pass (hardware
     /// rays, no movers), a static rect light's cone stops after 512 nodes
     /// and triangles (4,096 otherwise), and a texel whose cone stopped
@@ -600,6 +612,7 @@ impl Default for CacheOptions {
             dielectric_exact: true,
             direct_rays: 0,
             request_split: true,
+            lag_rays: false,
             capped_rays: false,
             far_rays: false,
             last_rays: false,
@@ -1852,6 +1865,11 @@ impl VirtualCache {
                 ),
             ),
             (115, empty("bounce state", 64, wgpu::BufferUsages::COPY_DST)),
+            // Deforming objects' lag regions per light (M33, `lag_rays`).
+            (
+                118,
+                empty("lag regions", 16 * 32, wgpu::BufferUsages::COPY_DST),
+            ),
             // Texels for rays to wide lights (M5 gate 15): a count, then
             // job indices.
             (
@@ -3002,6 +3020,19 @@ impl VirtualCache {
 
     /// Coarse texels average their area from now on (M22 gate 9; the pass
     /// that does it exists).
+    /// Deforming objects' lag regions per light (M33): lo and hi of each,
+    /// `None` where the light lags nowhere (the first 16 lights).
+    pub(crate) fn write_lag_regions(&self, queue: &wgpu::Queue, regions: &[Option<(Vec3, Vec3)>]) {
+        let mut words = [[0f32; 4]; 32];
+        for (l, r) in regions.iter().take(16).enumerate() {
+            if let Some((lo, hi)) = r {
+                words[2 * l] = [lo.x, lo.y, lo.z, 1.0];
+                words[2 * l + 1] = [hi.x, hi.y, hi.z, 0.0];
+            }
+        }
+        queue.write_buffer(self.buffer(118), 0, bytemuck::cast_slice(&words));
+    }
+
     pub(crate) fn set_area_rays(&mut self) {
         self.area_rays = true;
     }

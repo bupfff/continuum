@@ -52,6 +52,7 @@ fn main() -> std::io::Result<()> {
             "area" => case.area = Some(if v == 0 { (3, false) } else { (10, true) }),
             "direct_rays" => case.direct_rays = Some(v),
             "capped_rays" => case.capped_rays = Some(v != 0),
+            "lag_rays" => case.lag_rays = Some(v != 0),
             _ => case.bounce_rays = Some(v),
         }
         case

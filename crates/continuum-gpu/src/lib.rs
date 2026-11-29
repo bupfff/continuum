@@ -888,6 +888,7 @@ const HW_ENTRY_POINTS: &[&str] = &[
     "hw_vc_bake_sky_movers",
     "hw_vc_bake_sky",
     "hw_vc_bake_wide",
+    "hw_vc_lag_rays",
     "hw_vc_error_shares",
     "hw_vc_error_shares_movers",
     "hw_vc_error_bounce",
@@ -1040,6 +1041,11 @@ pub(crate) const HW_VC_BAKE_SKY_MOVERS_BINDINGS: &[u32] =
 /// Rays to wide lights (M5 gate 15).
 pub(crate) const HW_VC_BAKE_WIDE_BINDINGS: &[u32] =
     &[2, 3, 23, 24, 30, 32, 33, 34, 37, 38, 41, 43, 52, 54, 117];
+/// Deforming objects' shadows by rays (M33).
+pub(crate) const HW_VC_LAG_RAYS_BINDINGS: &[u32] = &[
+    0, 2, 3, 6, 7, 8, 23, 24, 30, 31, 32, 33, 35, 36, 37, 40, 41, 52, 55, 56, 57, 58, 59, 62, 76,
+    79, 118,
+];
 /// The error while flying (M4 gate 13): each probe's exact shares (light
 /// cones through the compute hierarchy, sky rays through the acceleration
 /// structure, 32), then its shading with them (the cache's shading

@@ -39,6 +39,112 @@
 //!
 //! `cargo run --release -p room3d --bin m33_gate1`
 
+use std::path::Path;
+use std::time::Instant;
+
+use room3d::cycles::relative_rmse;
+use room3d::scorecard::*;
+
 fn main() {
-    unimplemented!("M33 gate 1 stub");
+    let start = Instant::now();
+    let rehearse = std::env::var_os("M33G1_REHEARSE").is_some();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("out");
+    let card_out = root.join("scorecard");
+    let builds: Vec<_> = cases(&root.join("assets"))
+        .into_iter()
+        .filter(|(n, _)| {
+            if rehearse {
+                *n == "brainstem"
+            } else {
+                ["brainstem", "fox", "movers"].contains(n)
+            }
+        })
+        .collect();
+    println!(
+        "M33 gate 1{}: deforming objects' shadows re-baked as they move (A) against by rays (B)",
+        if rehearse { " (rehearsal)" } else { "" }
+    );
+    let show = |v: Option<f64>| v.map_or("never".to_string(), |t| format!("{t:.2} s"));
+    let mut pass = [true; 4];
+    for (name, build) in &builds {
+        let a = build();
+        let mut b = build();
+        b.lag_rays = Some(true);
+        let [ra, rb] = dial_pair_mark(&a, &b, 120.0, 0.0, 1.0);
+        let moving = rb.motion.0 / ra.motion.0;
+        let p99 = rb.motion.1 / ra.motion.1;
+        let frame = rb.frame.0 / ra.frame.0;
+        // 1. BrainStem moves faster.
+        let faster = moving <= 0.75 && p99 <= 0.75;
+        if *name == "brainstem" {
+            pass[0] &= faster;
+        }
+        // 2. Right soon after the stop (the deforming scenes).
+        let soon = rb.at_2s <= 0.05;
+        if *name != "movers" {
+            pass[1] &= soon;
+        }
+        // 3. No scene slower.
+        let slower = frame > 1.05 || (*name != "brainstem" && moving > 1.10);
+        pass[2] &= !slower;
+        // 4. The same pose, against Cycles at the stopped view.
+        let (ca, cb) = match reference(&a, &card_out) {
+            Ok(c) => (
+                clamped_rmse(&halve(&ra.settled_image), &c),
+                clamped_rmse(&halve(&rb.settled_image), &c),
+            ),
+            Err(e) => {
+                println!("no Cycles reference: {e}");
+                (0.0, 1.0)
+            }
+        };
+        let same = cb - ca <= 0.002;
+        pass[3] &= same;
+        println!(
+            "\n## {name} ({:.1} min in)\n\nunder 1% without a page {} / {}, settled at {} / {}, settled frame {:.2} / {:.2} ms ({frame:.3}×), moving {:.2} / {:.2} ms ({moving:.3}×; E5's 16.7 ms), p99 {:.2} / {:.2} ms ({p99:.3}×; E5's 33 ms), settled again at {} / {}{}",
+            start.elapsed().as_secs_f64() / 60.0,
+            show(ra.under_1),
+            show(rb.under_1),
+            show(ra.settled),
+            show(rb.settled),
+            ra.frame.0,
+            rb.frame.0,
+            ra.motion.0,
+            rb.motion.0,
+            ra.motion.1,
+            rb.motion.1,
+            show(ra.resettled),
+            show(rb.resettled),
+            if *name == "brainstem" {
+                format!(": {}", if faster { "pass" } else { "FAIL" })
+            } else {
+                String::new()
+            }
+        );
+        println!(
+            "against settled: at the stop {:.2}% / {:.2}%, 1 s after {:.2}% / {:.2}% (B at most 5%){}; frames {}; settled after the motion against Cycles {:.2}% / {:.2}% (bar +0.2 points): {}; B's settled image against A's {:.3}%",
+            100.0 * ra.at_stop,
+            100.0 * rb.at_stop,
+            100.0 * ra.at_2s,
+            100.0 * rb.at_2s,
+            if *name == "movers" {
+                String::new()
+            } else {
+                format!(": {}", if soon { "pass" } else { "FAIL" })
+            },
+            if slower { "FAIL" } else { "pass" },
+            100.0 * ca,
+            100.0 * cb,
+            if same { "pass" } else { "FAIL" },
+            100.0 * relative_rmse(&rb.settled_image, &ra.settled_image),
+        );
+    }
+    println!(
+        "\nCriteria: 1 {}, 2 {}, 3 {}, 4 {}; {:.1} min",
+        if pass[0] { "pass" } else { "FAIL" },
+        if pass[1] { "pass" } else { "FAIL" },
+        if pass[2] { "pass" } else { "FAIL" },
+        if pass[3] { "pass" } else { "FAIL" },
+        start.elapsed().as_secs_f64() / 60.0
+    );
 }

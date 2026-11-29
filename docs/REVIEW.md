@@ -343,7 +343,10 @@ or withdrawn.
   bars; `docs/results/m30-development.md`).
 - **E6:** the foliage row added to the scorecard (4.68% from Cycles,
   11.97 s to settle, moving p99 48.75 ms; `basics-scorecard.md`).
-- **Left:** E5 (attended).
+- **E5 → M33:** `lag_rays` (deforming objects' shadows by per-pixel rays
+  while they pose), opt-in; gate 1 not run: BrainStem's moving median
+  0.82–0.85× against its 0.75× bar; E5's own p99 bar met (28.8 ms), its
+  16.7 ms median not (`docs/results/m33-development.md`).
 
 Phase 1 ("strengthen the basics") stays the frame. These items slot into
 it:

@@ -108,6 +108,8 @@ pub struct Case {
     pub direct_rays: Option<u32>,
     /// `CacheOptions::capped_rays` instead of the default (M32 gate 1).
     pub capped_rays: Option<bool>,
+    /// `CacheOptions::lag_rays` instead of the default (M33 gate 1).
+    pub lag_rays: Option<bool>,
     /// Bounce light (`RendererOptions::bounce`) instead of the default.
     pub bounce_light: Option<bool>,
     /// `CacheOptions::far_rays` instead of the default (M23 gate 1).
@@ -202,6 +204,9 @@ impl Case {
         if let Some(c) = self.capped_rays {
             cache_options.capped_rays = c;
         }
+        if let Some(l) = self.lag_rays {
+            cache_options.lag_rays = l;
+        }
         if let Some(n) = self.direct_rays {
             cache_options.direct_rays = n;
             cache_options.area_texels |= n > 0;
@@ -250,6 +255,10 @@ impl Case {
             .and_then(|v| v.parse().ok())
         {
             cache_options.deforming_budget = b;
+        }
+        // Development: `SC_LAG_RAYS=1` with `CacheOptions::lag_rays`.
+        if std::env::var_os("SC_LAG_RAYS").is_some() {
+            cache_options.lag_rays = true;
         }
         // Development: `SC_CAPPED=1` with `CacheOptions::capped_rays`.
         if std::env::var_os("SC_CAPPED").is_some() {
@@ -418,6 +427,7 @@ pub fn gltf_case(
         error_target: None,
         direct_rays: None,
         capped_rays: None,
+        lag_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Gltf {
@@ -481,6 +491,7 @@ pub fn field_case() -> Case {
         error_target: None,
         direct_rays: None,
         capped_rays: None,
+        lag_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Field {
@@ -539,6 +550,7 @@ pub fn foliage_case() -> Case {
         error_target: None,
         direct_rays: None,
         capped_rays: None,
+        lag_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Instanced {
@@ -602,6 +614,7 @@ pub fn room_case(with_movers: bool) -> Case {
         error_target: None,
         direct_rays: None,
         capped_rays: None,
+        lag_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Room,
@@ -1532,7 +1545,7 @@ pub struct DialSide {
     pub after: (f64, f64),
     pub resettled: Option<f64>,
     /// Clamped relative RMSE against its settled image at the stop and at
-    /// the first frame 2 s (its own frames' time) after it.
+    /// the first frame `mark_s` (its own frames' time) after it.
     pub at_stop: f64,
     pub at_2s: f64,
     /// Checked frames after the stop (with the dial): its own seconds since
@@ -1553,6 +1566,12 @@ pub struct DialSide {
 /// its frame's estimate and bound once read back, against its settled
 /// image.
 pub fn dial_pair(a: &Case, b: &Case, cap: f64, check_s: f64) -> [DialSide; 2] {
+    dial_pair_mark(a, b, cap, check_s, 2.0)
+}
+
+/// [`dial_pair`] with the error after the stop marked at `mark_s` seconds
+/// (its `at_2s`) instead of 2 (M33 gate 1: 1 s).
+pub fn dial_pair_mark(a: &Case, b: &Case, cap: f64, check_s: f64, mark_s: f64) -> [DialSide; 2] {
     let cases = [a, b];
     let mut sides = [Side::new(a), Side::new(b)];
     settle_pair(&mut sides, a.camera, cap);
@@ -1629,7 +1648,7 @@ pub fn dial_pair(a: &Case, b: &Case, cap: f64, check_s: f64) -> [DialSide; 2] {
                 let image = s.r.read_colors();
                 kept[k].push((t, last_frame(&s.r), image));
             }
-            if mark_2s[k].is_none() && t >= 2.0 {
+            if mark_2s[k].is_none() && t >= mark_s {
                 mark_2s[k] = Some(s.r.read_colors());
             }
         }

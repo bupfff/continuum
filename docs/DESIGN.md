@@ -2125,15 +2125,15 @@ History lives in git and `docs/results/`; the plan below.
   foliage row added to the scorecard (eight rows now); M32 (capped cones
   to rays): the foliage settles 2× sooner, opt-in, G1 not run (its p99
   bar).
-- **Next:** (1) E5, deforming objects (attended): their catch-up's final
-  state depends on its schedule, exact mode settles BrainStem 9% from
-  Cycles (`m30-development.md`), and its 16.7 ms bar sits below today's
-  floor (posing now 3.9 ms of CPU a moving frame, parallel across meshes;
-  skinning 1.5; camera passes about 9; its cones about 12 ms, whose
-  capped walks rays did not beat with movers, `m32-development.md`). (2) Each page's bounce and sky samples' cost, which
-  holds the field's settling (`m31-development.md`). (3) M32's levers
-  (`m32-development.md`): the foliage's moving spikes, and a budget that
-  knows a texel's cost.
+  - E5 → M33, deforming objects' shadows by rays: opt-in
+    (`lag_rays`), G1 not run (BrainStem's moving median 0.82–0.85×
+    against 0.75×; its p99 0.39×, its stop error 12% → 4%).
+- **Next:** (1) M33's levers (`m33-development.md`): each page's sky and
+  bounce samples, the camera passes with movers; then a gate on
+  `lag_rays` on by default. (2) Each page's bounce and sky samples' cost, which
+  holds the field's settling (`m31-development.md`), the same lever as
+  (1). (3) M32's levers (`m32-development.md`): the foliage's moving
+  spikes, and a budget that knows a texel's cost.
 - **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
   changes alone and short first, read `gpuEvent-*.ips` after one. The
   user runs `dist/Continuum Viewer.app`: rebuild it after viewer changes
@@ -2932,6 +2932,7 @@ let frame = renderer.render(&camera); // frame.image, frame.certified_error
 | M30 the error-first dial (E4) | The caller sets an error from settled; the bake steers by it | Probes estimate the error from settled (final pages count nothing; others against light, sky and bounce at their point, with movers too); the dial raises frame target, budget cap, deferred re-bakes and deforming catch-ups while the bound exceeds ε. Development (`docs/results/m30-development.md`): views settle after motion 1.8–5.4× sooner (field 4.75 → 0.88 s, BrainStem 6.2 → 3.5 s, Sponza 31.7 → 14.0 s), the bound held in 54 of 55 rehearsal checks. Found: two A runs settle 1.71% apart on the movers; deforming objects' exact mode settles BrainStem 9% from Cycles (3.46% default). G1 **not run**: its rehearsal failed the same-result bar on BrainStem (+0.27 points against +0.25; shortened catch-ups) and Sponza misses 2% at 2 s by far (26%, its error rising first). `error_target` stays opt-in | 1 (0 spent) |
 | M31 small lights by rays (M28's sun row) | A sun's texels by rays, no cone | Development (`docs/results/m31-development.md`): E3's `direct_rays` settled the field 2.5× sooner but leaked on curved meshes (Sponza 57%); a sun's texels by the area pass's rays cut the cone pass 3.03 → 1.72 ms a frame, but settling did not follow (field 29.2 → 24.7 s, Sponza 40.2 → 41.4 s, within the runs' spread): the bake is held by the 11 ms frame cap and each page's bounce and sky samples. `direct_rays`' speed came from back-facing texels left dark. **Parked**, reverted, gate not run | 0 |
 | M32 capped cones to rays (E6's foliage) | Cones that walk too far hand their texel to rays | E6's foliage: cones toward a large light through cut-out leaves walked to their 4,096 cap (15–17 ms a frame). `CacheOptions::capped_rays` (opt-in): such cones stop at 512 and the area pass's rays give the texel its share (where the light is above its horizon). Development (`docs/results/m32-development.md`): the foliage settles in half the time in every run, Sponza's moving p99 0.57×, quality within 0.2 points; G1 **not run**: its rehearsal's foliage p99 0.80× against a 0.6× bar (0.62–0.82× in three later runs). G2's candidate (with movers too) slowed the movers' room 1.19× and left BrainStem's median unchanged: stub withdrawn | 1 (0 spent) |
+| M33 deforming objects' shadows by rays (`docs/REVIEW.md` E5) | No re-bakes while a deforming object poses; rays light its shadows | Posing and skinning made parallel (BrainStem's posing 6.5 → 3.9 ms of CPU a moving frame; output unchanged). `CacheOptions::lag_rays` (opt-in): while a deforming object poses, its shadows are not re-baked (its catch-up after it stops covers every box it swept); pixels in the region its lighting lags take that light's share from per-pixel hardware rays (`docs/results/m33-development.md`). BrainStem: moving p99 0.39× (under E5's 33 ms), 4.4% from settled at the stop against 11–12%, settling again 3.7 s against 6.0 s, its settled image unchanged; Fox 0.79× moving. G1 **not run**: BrainStem's moving median 0.82–0.85× against a 0.75× bar (B's frames sit at their own floor, about 25 ms) | 1 (0 spent) |
 
 ## 7. Benchmark protocol
 

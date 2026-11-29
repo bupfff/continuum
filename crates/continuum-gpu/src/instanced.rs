@@ -20,20 +20,20 @@ use crate::{
     HW_EDGES_BINDINGS, HW_LAYERS_BINDINGS, HW_M13_CORNERS_BINDINGS, HW_VC_BAKE_INDIRECT_BINDINGS,
     HW_VC_BAKE_INDIRECT_MOVERS_BINDINGS, HW_VC_BAKE_SKY_BINDINGS, HW_VC_BAKE_SKY_MOVERS_BINDINGS,
     HW_VC_BAKE_WIDE_BINDINGS, HW_VC_ERROR_BOUNCE_BINDINGS, HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS,
-    HW_VC_ERROR_SHARES_BINDINGS, HW_VC_ERROR_SHARES_MOVERS_BINDINGS, HW_VC_SHADE_BINDINGS,
-    HW_VC_SHADE_EDGES_BINDINGS, HW_VISIBILITY_BINDINGS, HW_VISIBILITY_BLEND_BINDINGS,
-    HW_VISIBILITY_MOVERS_BINDINGS, InstancedScene, Light, LightGpu, M13_BIN_ARGS_BINDINGS,
-    M13_BIN_RAYS_BINDINGS, M13_BINS_BINDINGS, M13_CORNERS_TILES_BINDINGS, M13_COVERAGE_BINDINGS,
-    M13_MAPS_BINDINGS, M13_MISS_ARGS_BINDINGS, M13_NEAR_BINDINGS, M13_PAGE_ARGS_BINDINGS,
-    M13_PAGE_BAKE_BINDINGS, M13_PREP_BINDINGS, M13_REFERENCE_BINDINGS, M13_ROOTS_BINDINGS,
-    M13_SHADE_ARGS_BINDINGS, M13_SHADE_BACKGROUND_BINDINGS, M13_SHADE_MISSES_BINDINGS,
-    M13_SHADE_RAYS_BINDINGS, M13_TILES_BINDINGS, MaskConeKernel, RECT_LIGHT_BINDINGS, RectLight,
-    SceneTextures, VC_ARGS_BAKE_BINDINGS, VC_ARGS_BINDINGS, VC_ARGS_EDGES_BINDINGS,
-    VC_BAKE_BINDINGS, VC_BAKE_INDIRECT_BINDINGS, VC_BAKE_SKY_BINDINGS, VC_BOUNCE_BINDINGS,
-    VC_ERROR_PROBES_BINDINGS, VC_FILL_BINDINGS, VC_LEDGER_BINDINGS, VC_LEDGER_RESET_BINDINGS,
-    VC_SELF_BAKE_BINDINGS, VC_SHADE_BINDINGS, VC_SHADE_CONES_BINDINGS, VC_SHADE_EDGES_BINDINGS,
-    VC_STALE_BINDINGS, VC_STALE_TEXELS_BINDINGS, VC_UPDATE_BINDINGS, camera_uniform,
-    uniform_buffer,
+    HW_VC_ERROR_SHARES_BINDINGS, HW_VC_ERROR_SHARES_MOVERS_BINDINGS, HW_VC_LAG_RAYS_BINDINGS,
+    HW_VC_SHADE_BINDINGS, HW_VC_SHADE_EDGES_BINDINGS, HW_VISIBILITY_BINDINGS,
+    HW_VISIBILITY_BLEND_BINDINGS, HW_VISIBILITY_MOVERS_BINDINGS, InstancedScene, Light, LightGpu,
+    M13_BIN_ARGS_BINDINGS, M13_BIN_RAYS_BINDINGS, M13_BINS_BINDINGS, M13_CORNERS_TILES_BINDINGS,
+    M13_COVERAGE_BINDINGS, M13_MAPS_BINDINGS, M13_MISS_ARGS_BINDINGS, M13_NEAR_BINDINGS,
+    M13_PAGE_ARGS_BINDINGS, M13_PAGE_BAKE_BINDINGS, M13_PREP_BINDINGS, M13_REFERENCE_BINDINGS,
+    M13_ROOTS_BINDINGS, M13_SHADE_ARGS_BINDINGS, M13_SHADE_BACKGROUND_BINDINGS,
+    M13_SHADE_MISSES_BINDINGS, M13_SHADE_RAYS_BINDINGS, M13_TILES_BINDINGS, MaskConeKernel,
+    RECT_LIGHT_BINDINGS, RectLight, SceneTextures, VC_ARGS_BAKE_BINDINGS, VC_ARGS_BINDINGS,
+    VC_ARGS_EDGES_BINDINGS, VC_BAKE_BINDINGS, VC_BAKE_INDIRECT_BINDINGS, VC_BAKE_SKY_BINDINGS,
+    VC_BOUNCE_BINDINGS, VC_ERROR_PROBES_BINDINGS, VC_FILL_BINDINGS, VC_LEDGER_BINDINGS,
+    VC_LEDGER_RESET_BINDINGS, VC_SELF_BAKE_BINDINGS, VC_SHADE_BINDINGS, VC_SHADE_CONES_BINDINGS,
+    VC_SHADE_EDGES_BINDINGS, VC_STALE_BINDINGS, VC_STALE_TEXELS_BINDINGS, VC_UPDATE_BINDINGS,
+    camera_uniform, uniform_buffer,
 };
 
 /// Where a frame's time goes (see [`InstancedRenderer::frame_profiled`]).
@@ -94,6 +94,9 @@ enum CameraDispatch {
     /// visibility grid; per 8 × 8 froxel columns.
     FogGrid,
     FogColumns,
+    /// Deforming objects' shadows by rays (M33): over the screen while
+    /// some light lags, else none.
+    Lag,
 }
 
 /// How a bake pass is dispatched: workgroups, or from the dispatch-sizes
@@ -486,6 +489,13 @@ struct Movers {
     light_poses: Vec<Vec<u32>>,
     catching: Vec<Option<CatchUp>>,
     next_light: Vec<usize>,
+    /// Deforming objects' shadows by rays (M33, `lag_rays`): per mover
+    /// whether it took a new pose this frame, and the box it swept since
+    /// its lights last all caught up (its catch-up covers it); the scene's
+    /// box as the cache's stale pass last had it.
+    posed: Vec<bool>,
+    swept: Vec<(Vec3, Vec3)>,
+    scene_box: Option<(Vec3, Vec3)>,
     slices: u32,
     /// The texel–light cones a whole catch-up is estimated to re-bake (the
     /// largest seen, decaying slowly).
@@ -504,6 +514,14 @@ struct CatchUp {
     slices: u32,
     pose: u32,
     union: (Vec3, Vec3),
+}
+
+/// An empty box (every bound past every point).
+const EMPTY_BOX: (Vec3, Vec3) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+
+/// The smallest box holding boxes `a` and `b`.
+fn grow_box(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> (Vec3, Vec3) {
+    (a.0.min(b.0), a.1.max(b.1))
 }
 
 /// A box around every point a light cone toward `light` reaches near the
@@ -629,6 +647,10 @@ pub struct InstancedRenderer {
     /// Geometries whose vertices change (M12), and the pose each takes
     /// next frame.
     deformers: Vec<Deformer>,
+    /// Deforming objects' shadows by rays (M33): the pass exists, and
+    /// whether some light lags this frame.
+    lag_rays: bool,
+    lag_active: std::cell::Cell<bool>,
     /// Lights that may move (`set_light`).
     moving: Vec<usize>,
     /// Camera levels streamed by need (M14 gate 1).
@@ -1268,6 +1290,7 @@ impl InstancedRenderer {
                         movers.dirty[k] = true;
                         movers.deforming[k] = true;
                         movers.poses[k] += 1;
+                        movers.posed[k] = true;
                     }
                 }
             }
@@ -1281,6 +1304,7 @@ impl InstancedRenderer {
     /// subtree and the root, their hardware structure (in `encoder`), and
     /// the cache's list of moved objects for its stale pass.
     fn apply_moves(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let lag_rays = self.lag_rays;
         let Some(movers) = &mut self.movers else {
             return;
         };
@@ -1371,6 +1395,24 @@ impl InstancedRenderer {
                 });
                 continue;
             }
+            // While it takes new poses (M33, `lag_rays`): no re-bake (the
+            // ray pass lights its shadows); the box it swept since its
+            // lights last all caught up grows, and a catch-up under way
+            // joins it (the catch-up after it stops covers it all).
+            if lag_rays && std::mem::take(&mut movers.posed[k]) {
+                let mut swept = grow_box(movers.swept[k], grow_box(old, new));
+                if let Some(c) = movers.catching[k].take() {
+                    swept = grow_box(swept, c.union);
+                }
+                movers.swept[k] = swept;
+                for l in 0..lights {
+                    if movers.light_poses[k][l] < movers.poses[k] {
+                        movers.lag_frames[k][l] += 1;
+                    }
+                }
+                continue;
+            }
+            let swept = if lag_rays { movers.swept[k] } else { EMPTY_BOX };
             // One light at a time catches up, a slice of its shadows a
             // frame; the lights take turns.
             if movers.catching[k].is_none() {
@@ -1383,7 +1425,7 @@ impl InstancedRenderer {
                             slice: 0,
                             slices: movers.slices,
                             pose: movers.poses[k],
-                            union: new,
+                            union: grow_box(new, swept),
                         });
                         movers.next_light[k] = (l + 1) % lights;
                         break;
@@ -1404,7 +1446,10 @@ impl InstancedRenderer {
                 object,
                 old,
                 new,
-                olds: movers.lag_boxes[k].clone(),
+                olds: movers.lag_boxes[k]
+                    .iter()
+                    .map(|&b| grow_box(b, swept))
+                    .collect(),
                 mask: 1 << l,
                 // Its own texels lie in its box, so in its shadows' region:
                 // they re-bake slice by slice, texel by texel, not as whole
@@ -1421,6 +1466,10 @@ impl InstancedRenderer {
                 movers.light_poses[k][l] = c.pose;
                 movers.lag_frames[k][l] = 0;
                 movers.catching[k] = None;
+                // Every light caught up: nothing swept is left to cover.
+                if movers.light_poses[k].iter().all(|&n| n >= movers.poses[k]) {
+                    movers.swept[k] = EMPTY_BOX;
+                }
             } else {
                 movers.catching[k] = Some(c);
             }
@@ -1470,7 +1519,50 @@ impl InstancedRenderer {
             let pad = 1e-3 * lo.abs().max(hi.abs()).max_element().max(1.0);
             let scene = (lo - Vec3::splat(pad), hi + Vec3::splat(pad));
             cache.state.set_moved(&moved, &movers.light_boxes, scene);
+            movers.scene_box = Some(scene);
         }
+    }
+
+    /// Deforming objects' lag regions (M33, `lag_rays`), each frame: per
+    /// light, the union over deforming objects whose lighting lags that
+    /// light of the shadow regions of their boxes (now, swept since their
+    /// lights last caught up, and the light's lag box); none where nothing
+    /// lags.
+    fn upload_lag_regions(&self) {
+        if !self.lag_rays {
+            return;
+        }
+        let (Some(movers), Some(cache)) = (&self.movers, &self.cache) else {
+            return;
+        };
+        let lights = movers.light_boxes.len();
+        let mut regions: Vec<Option<(Vec3, Vec3)>> = vec![None; lights];
+        if let Some(scene) = movers.scene_box {
+            for k in 0..movers.placements.len() {
+                let (Some(poses), Some(boxes)) =
+                    (movers.light_poses.get(k), movers.lag_boxes.get(k))
+                else {
+                    continue;
+                };
+                if !movers.deforming[k] {
+                    continue;
+                }
+                let base = grow_box(movers.swept[k], movers.bounds[k]);
+                for l in 0..lights.min(poses.len()) {
+                    if poses[l] >= movers.poses[k] {
+                        continue;
+                    }
+                    let b = grow_box(base, boxes[l]);
+                    if let Some(r) =
+                        crate::hierarchy::shadow_region(b, movers.light_boxes[l], scene)
+                    {
+                        regions[l] = Some(regions[l].map_or(r, |q| grow_box(q, r)));
+                    }
+                }
+            }
+        }
+        self.lag_active.set(regions.iter().any(|r| r.is_some()));
+        cache.state.write_lag_regions(&self.queue, &regions);
     }
 
     /// How the display pass writes colors (`display.wgsl`): 0 with the tone
@@ -1640,6 +1732,9 @@ impl InstancedRenderer {
                 light_poses: Vec::new(),
                 catching: vec![None; tree.objects.len()],
                 next_light: vec![0; tree.objects.len()],
+                posed: vec![false; tree.objects.len()],
+                swept: vec![EMPTY_BOX; tree.objects.len()],
+                scene_box: None,
                 slices: 1,
                 catchup_cost: 0.0,
                 updates: [(u32::MAX, 0); 8],
@@ -1880,6 +1975,18 @@ impl InstancedRenderer {
                 shading.clone(),
             ],
         };
+        // Deforming objects' shadows by rays (M33): after shading (and the
+        // anti-aliasing passes inserted after it below), before the error
+        // probes; with movers (deforming geometry moves as they do).
+        let lag_rays = cache.as_ref().is_some_and(|o| o.lag_rays)
+            && !pixel_cones
+            && hw.as_ref().is_some_and(|hw| hw.movers.is_some());
+        if lag_rays {
+            passes.push((
+                kernel.entry("hw_vc_lag_rays"),
+                HW_VC_LAG_RAYS_BINDINGS.to_vec(),
+            ));
+        }
         // The error while flying, reported (M4 gate 13), and the error-first
         // dial's estimate (M30): probe pixels after shading, through ray
         // queries (with movers, through theirs too).
@@ -1949,6 +2056,7 @@ impl InstancedRenderer {
             passes
                 .iter()
                 .map(|(_, bindings)| match bindings.as_slice() {
+                    b if b == HW_VC_LAG_RAYS_BINDINGS => CameraDispatch::Lag,
                     b if b == HW_VC_ERROR_SHARES_BINDINGS
                         || b == HW_VC_ERROR_SHARES_MOVERS_BINDINGS
                         || b == HW_VC_ERROR_BOUNCE_BINDINGS
@@ -2243,6 +2351,8 @@ impl InstancedRenderer {
             texture_box: true,
             movers,
             deformers: Vec::new(),
+            lag_rays,
+            lag_active: std::cell::Cell::new(false),
             moving: moving_lights.to_vec(),
             stream: None,
             lighting: None,
@@ -3032,6 +3142,11 @@ impl InstancedRenderer {
                     pass.dispatch_workgroups_indirect(args, 0);
                 }
             }
+            (CameraDispatch::Lag, _) => {
+                if self.lag_active.get() {
+                    pass.dispatch_workgroups(self.width.div_ceil(8), self.height.div_ceil(8), 1);
+                }
+            }
             _ => pass.dispatch_workgroups(self.width.div_ceil(8), self.height.div_ceil(8), 1),
         }
     }
@@ -3305,6 +3420,7 @@ impl InstancedRenderer {
         }
         self.apply_poses();
         self.apply_moves(&mut encoder);
+        self.upload_lag_regions();
         let lagging = self.deforming_lag() > 0;
         if let Some(cache) = &mut self.cache {
             cache.state.set_lagging(lagging);
@@ -3583,6 +3699,7 @@ impl InstancedRenderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.apply_poses();
         self.apply_moves(&mut encoder);
+        self.upload_lag_regions();
         let mut counts = None;
         if let Some(cache) = &mut self.cache {
             cache.state.encode_clear(&mut encoder);
