@@ -1774,10 +1774,23 @@ grid, made, updated and read on the GPU.
   levels, asked for there), blended by their weight. The ground at the
   boulders' bases and Sponza's corners were bright (field 2.93% → 1.99%,
   clay Sponza 13.8% → 9.6%).
-- **The budget:** a gather costs 12 bake units and takes what the frame's
-  budget leaves after the pages, at least 64 a frame. The queue holds a
-  slot's worth (a cell is queued at most once; the first quarter-sized
-  ring overflowed in Sponza and lost cells).
+- **The budget:** gathers are timed apart from the pages (their own GPU
+  timestamps) and take the frame time the page model leaves, at their
+  measured cost (in units, 12 a gather, without timestamps or a frame
+  target), at least 64 a frame. The queue holds a slot's worth (a cell is
+  queued at most once; the first quarter-sized ring overflowed in Sponza
+  and lost cells).
+- **Speed (after the first rehearsal; `m35-gate1.md`):** shading reads a
+  compact record per cell (plane, light with the lights' radiances now,
+  hits' distance, gradient, bounces held) in one 64-byte line with the
+  slot's info, by plain loads of a fingerprint copy (atomics skip the near
+  caches), loading the home slot's record with its probe; it probes the
+  pixel's own cell for the level it needs and reads eight corners once
+  there; only a pixel without an own cell asks. Re-gathers keep the first
+  gather's direct light and sky at the hits and trace only the bounce rays.
+  The room's shading pass 6.65 → 2.82 ms (pages 2.45).
+- **Metal:** a store to one component of a `vec4` in storage clobbered the
+  others: cells store whole vectors only.
 
 **Scope, in order.**
 - **M35:** bounce light from cells, Lambertian, static scenes, hardware
@@ -3021,7 +3034,7 @@ let frame = renderer.render(&camera); // frame.image, frame.certified_error
 | M32 capped cones to rays (E6's foliage) | Cones that walk too far hand their texel to rays | E6's foliage: cones toward a large light through cut-out leaves walked to their 4,096 cap (15–17 ms a frame). `CacheOptions::capped_rays` (opt-in): such cones stop at 512 and the area pass's rays give the texel its share (where the light is above its horizon). Development (`docs/results/m32-development.md`): the foliage settles in half the time in every run, Sponza's moving p99 0.57×, quality within 0.2 points; G1 **not run**: its rehearsal's foliage p99 0.80× against a 0.6× bar (0.62–0.82× in three later runs). G2's candidate (with movers too) slowed the movers' room 1.19× and left BrainStem's median unchanged: stub withdrawn | 1 (0 spent) |
 | M33 deforming objects' shadows by rays (`docs/REVIEW.md` E5) | No re-bakes while a deforming object poses; rays light its shadows | Posing and skinning made parallel (BrainStem's posing 6.5 → 3.9 ms of CPU a moving frame; output unchanged). `CacheOptions::lag_rays` (opt-in): while a deforming object poses, its shadows are not re-baked (its catch-up after it stops covers every box it swept); pixels in the region its lighting lags take that light's share from per-pixel hardware rays (`docs/results/m33-development.md`). BrainStem: moving p99 0.39× (under E5's 33 ms), 4.4% from settled at the stop against 11–12%, settling again 3.7 s against 6.0 s, its settled image unchanged; Fox 0.79× moving. G1 **not run**: BrainStem's moving median 0.82–0.85× against a 0.75× bar (B's frames sit at their own floor, about 25 ms) | 1 (0 spent) |
 | M34 bounce hits lit by rays (clay Sponza) | A bounce hit's direct light and sky from rays at every level | Clay Sponza against Cycles at equal bounces (`docs/results/m34-development.md`): a bounce hit read from its page brings about a fifth less light than rays (not mip, interpolation or the sky's lag; cause not found), so every deeper bounce falls short. `CacheOptions::bounce_hit_rays` (opt-in): clay two bounces 20.52% → 10.75% from Cycles' two (energy within 2%); the movers 5.53% → 5.07%, the foliage 4.68% → 4.53%; textured Sponza at two bounces with it 19.73% against Cycles' four. G1 **not run**: its rehearsal's movers settled 1.42× slower, the foliage moved 1.17× slower | 1 (0 spent) |
-| M35 world-space bounce cells (§3.4b) | Bounce light from world-space cells, not the pages' samples | Planned 2026-11-29 (the user: build it, then deal with its risks). G1 on clay Sponza and the closed room against Cycles at full bounces, with settling and frames against today's renderer | 2 |
+| M35 world-space bounce cells (§3.4b) | Bounce light from world-space cells, not the pages' samples | Planned 2026-11-29 (the user: build it, then deal with its risks). G1 `bounce_cells` (**failed** on frames, 2026-11-29: against Cycles clay Sponza 33.99% → 10.85%, the room 5.79% → 2.53%, the field 2.59% → 2.34%; settling 0.90×, 0.68×, 0.60×; but the field's frames 1.42× settled and 1.59× moving, clay Sponza's moving 1.17×; `docs/results/m35-gate1.md`) | 2 (1 spent) |
 
 ## 7. Benchmark protocol
 
