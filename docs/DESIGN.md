@@ -1709,6 +1709,67 @@ this device (gate 4: the GPU model only on in-order timestamps):
   varies run to run (2.2–6.4% of the largest value; gate 3 measured 2.25%
   against 5%).
 
+### 3.4b World-space radiance cells for indirect light (M35–, from 2026-11-29)
+
+**Why.** Indirect light lives in the surface pages today: each page holds
+nine bounce samples (192 bins × 2 rays each) and a sky value per texel,
+and a bounce ray reads the page at its hit. Most of what stalled in the
+twenty-first session traces to that (results `m29`–`m34-development.md`):
+- **Light lost.** A bounce hit read from its page brings 6–8% less light
+  than rays at the same point (clay Sponza). Every deeper bounce reads
+  pages. Under a sky the default has one bounce and no estimate of the
+  rest: clay Sponza is 34% from Cycles' four bounces.
+- **Settling.** Hits request pages, pin them and retry; a hit's request
+  hid the pixels' own for 30 s (M29). Each page's sample sets dominate
+  its cost: the field's settling, about 5 ms of BrainStem's moving frame
+  under `lag_rays`.
+- **Motion.** The bounce ledger and sky re-bakes (about 4 ms a frame on
+  BrainStem) exist because indirect light is per page.
+
+**What.** Direct light stays in the pages (cones and area rays for soft
+shadows). Bounce light moves to *cells*: records in a world-space hash
+grid, made, updated and read on the GPU.
+- **A cell** is keyed by its level, its integer coordinates at that level
+  and its normal's bucket (the dominant axis and its sign, six). It holds
+  the surface point and normal of the pixel that first asked for it, the
+  irradiance it gathered per light channel (as bounce samples: each
+  light's per unit radiance, the sky's, emission; a light's colour change
+  re-weights without a re-gather), and the bounces it holds.
+- **Its level** follows the screen: a cell's size is about `cell_angle`
+  times its distance from the camera, in powers of two of a base size.
+- **Gathering** (one workgroup a cell, a budget of cells a frame): the
+  hemicube's 192 bins × 2 rays from its point. At each hit, direct light
+  and sky by rays (energy-correct, M34), and the hit's own indirect light
+  from the cells there, one level coarser. A cell holds one more bounce
+  than the fewest its hits held. Cells re-gather while short of the target
+  bounces, so light converges to every bounce, with no estimate of the
+  rest.
+- **Reading** (shading, and every hit shaded from the cache): trilinear
+  over the eight cells around the point at its level, with its normal's
+  bucket. A cell weighs by its normal's agreement and its plane's distance
+  from the point (a cell across a thin wall has the other bucket, or a far
+  plane: the first guard against leaking light). With no cell there,
+  coarser levels in turn, and the cell at its level is requested.
+- **Settled:** no cell queued or made for 32 frames.
+
+**Scope, in order.**
+- **M35:** bounce light from cells, Lambertian, static scenes, hardware
+  rays. The pages' bounce samples are off when it is on.
+- **Then:** rough reflections' lobes (M27) from cells; movers and
+  deformers (cells in their regions re-gather); eviction; the sky from
+  cells where its pages cost most.
+- **Then the risks:** light leaking through thin walls (visibility-aware
+  weights, cell points kept outside geometry), and contact detail in tight
+  corners (finer cells near geometry, or the pages' own short-range
+  term).
+
+**Not new.** Lumen's radiance cache, DDGI's probe grids, hash-grid radiance
+caching (Binder et al. 2019, *Fast path space filtering by jittered spatial
+hashing*; Gautron 2020, *Real-time ray-traced ambient occlusion of complex
+scenes using spatial hashing*). Ours keeps the cache's own rules:
+deterministic quadrature, nothing blended from past frames, settled when
+nothing is pending.
+
 ## 3.5 What the 2D phase (M0) taught us
 
 Status after the flatland gates (2026-10-23). Full results are in `docs/results/`.
@@ -2932,6 +2993,7 @@ let frame = renderer.render(&camera); // frame.image, frame.certified_error
 | M32 capped cones to rays (E6's foliage) | Cones that walk too far hand their texel to rays | E6's foliage: cones toward a large light through cut-out leaves walked to their 4,096 cap (15–17 ms a frame). `CacheOptions::capped_rays` (opt-in): such cones stop at 512 and the area pass's rays give the texel its share (where the light is above its horizon). Development (`docs/results/m32-development.md`): the foliage settles in half the time in every run, Sponza's moving p99 0.57×, quality within 0.2 points; G1 **not run**: its rehearsal's foliage p99 0.80× against a 0.6× bar (0.62–0.82× in three later runs). G2's candidate (with movers too) slowed the movers' room 1.19× and left BrainStem's median unchanged: stub withdrawn | 1 (0 spent) |
 | M33 deforming objects' shadows by rays (`docs/REVIEW.md` E5) | No re-bakes while a deforming object poses; rays light its shadows | Posing and skinning made parallel (BrainStem's posing 6.5 → 3.9 ms of CPU a moving frame; output unchanged). `CacheOptions::lag_rays` (opt-in): while a deforming object poses, its shadows are not re-baked (its catch-up after it stops covers every box it swept); pixels in the region its lighting lags take that light's share from per-pixel hardware rays (`docs/results/m33-development.md`). BrainStem: moving p99 0.39× (under E5's 33 ms), 4.4% from settled at the stop against 11–12%, settling again 3.7 s against 6.0 s, its settled image unchanged; Fox 0.79× moving. G1 **not run**: BrainStem's moving median 0.82–0.85× against a 0.75× bar (B's frames sit at their own floor, about 25 ms) | 1 (0 spent) |
 | M34 bounce hits lit by rays (clay Sponza) | A bounce hit's direct light and sky from rays at every level | Clay Sponza against Cycles at equal bounces (`docs/results/m34-development.md`): a bounce hit read from its page brings about a fifth less light than rays (not mip, interpolation or the sky's lag; cause not found), so every deeper bounce falls short. `CacheOptions::bounce_hit_rays` (opt-in): clay two bounces 20.52% → 10.75% from Cycles' two (energy within 2%); the movers 5.53% → 5.07%, the foliage 4.68% → 4.53%; textured Sponza at two bounces with it 19.73% against Cycles' four. G1 **not run**: its rehearsal's movers settled 1.42× slower, the foliage moved 1.17× slower | 1 (0 spent) |
+| M35 world-space bounce cells (§3.4b) | Bounce light from world-space cells, not the pages' samples | Planned 2026-11-29 (the user: build it, then deal with its risks). G1 on clay Sponza and the closed room against Cycles at full bounces, with settling and frames against today's renderer | 2 |
 
 ## 7. Benchmark protocol
 
