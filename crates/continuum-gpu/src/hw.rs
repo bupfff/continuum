@@ -258,66 +258,86 @@ impl HwScene {
         }
     }
 
-    /// Builds geometry `geometry` a new structure from `mesh` (a new pose of
-    /// its triangles, as many as before; M12: deforming geometry), submitted
-    /// at once, in place of its old one (kept a few poses for frames in
-    /// flight). Top-level structures that place it are rebuilt after, in
-    /// the frame's encoder.
-    pub(crate) fn rebuild_geometry(
+    /// Builds each geometry listed a new structure from its vertices (a new
+    /// pose of its triangles, as many as before, three vertices each; M12:
+    /// deforming geometry), submitted at once, in place of their old ones (kept a few poses for frames in flight). Top-level
+    /// structures that place them are rebuilt after, in the frame's
+    /// encoder.
+    pub(crate) fn rebuild_geometries(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        geometry: usize,
-        mesh: &[Tri],
+        poses: &[(usize, Vec<[f32; 3]>)],
     ) {
-        let (Some(_), Some(size)) = (&self.blas[geometry], &self.sizes[geometry]) else {
-            return;
-        };
-        let blas = device.create_blas(
-            &wgpu::CreateBlasDescriptor {
-                label: Some("deforming geometry"),
-                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-            },
-            wgpu::BlasGeometrySizeDescriptors::Triangles {
-                descriptors: vec![size.clone()],
-            },
-        );
-        assert_eq!(
-            3 * mesh.len() as u32,
-            size.vertex_count,
-            "a pose changes no triangle count"
-        );
-        let vertices: Vec<[f32; 3]> = mesh.iter().flat_map(|t| t.map(|v| v.to_array())).collect();
-        queue.write_buffer(
-            &self.vertices,
-            12 * self.first_vertex[geometry] as u64,
-            bytemuck::cast_slice(&vertices),
-        );
-        let entry = wgpu::BlasBuildEntry {
-            blas: &blas,
-            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                size,
-                vertex_buffer: &self.vertices,
-                first_vertex: self.first_vertex[geometry],
-                vertex_stride: 12,
-                index_buffer: None,
-                first_index: None,
-                transform_buffer: None,
-                transform_buffer_offset: None,
-            }]),
-        };
-        // In a submission of its own, before the frame's: built in the
-        // frame's encoder before the top-level build that places it, it
-        // was never hit (development, M12 gate 1).
-        let mut own = device.create_command_encoder(&Default::default());
-        own.build_acceleration_structures(std::iter::once(&entry), std::iter::empty());
-        queue.submit([own.finish()]);
-        drop(entry);
-        if let Some(old) = self.blas[geometry].replace(blas) {
-            self.retired.push_back(old);
+        let mut built = Vec::new();
+        for (geometry, vertices) in poses {
+            let (Some(_), Some(size)) = (&self.blas[*geometry], &self.sizes[*geometry]) else {
+                continue;
+            };
+            let blas = device.create_blas(
+                &wgpu::CreateBlasDescriptor {
+                    label: Some("deforming geometry"),
+                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                },
+                wgpu::BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: vec![size.clone()],
+                },
+            );
+            assert_eq!(
+                vertices.len() as u32,
+                size.vertex_count,
+                "a pose changes no triangle count"
+            );
+            queue.write_buffer(
+                &self.vertices,
+                12 * self.first_vertex[*geometry] as u64,
+                bytemuck::cast_slice(vertices),
+            );
+            built.push((*geometry, blas));
         }
-        while self.retired.len() > 4 {
+        if built.is_empty() {
+            return;
+        }
+        let entries: Vec<wgpu::BlasBuildEntry> = built
+            .iter()
+            .map(|(geometry, blas)| wgpu::BlasBuildEntry {
+                blas,
+                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
+                    wgpu::BlasTriangleGeometry {
+                        size: self.sizes[*geometry].as_ref().expect("size"),
+                        vertex_buffer: &self.vertices,
+                        first_vertex: self.first_vertex[*geometry],
+                        vertex_stride: 12,
+                        index_buffer: None,
+                        first_index: None,
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    },
+                ]),
+            })
+            .collect();
+        // Each in a submission of its own, before the frame's: built in the
+        // frame's encoder before the top-level build that places it, a
+        // structure was never hit (development, M12 gate 1); built together
+        // in one submission (one call, or one call each in one encoder),
+        // they came out empty or broken (BrainStem's frames 6 ms with
+        // nothing hit, or 68 s; 2026-11-29).
+        for e in &entries {
+            let mut own = device.create_command_encoder(&Default::default());
+            own.build_acceleration_structures(std::iter::once(e), std::iter::empty());
+            queue.submit([own.finish()]);
+        }
+        drop(entries);
+        let count = built.len();
+        for (geometry, blas) in built {
+            if let Some(old) = self.blas[geometry].replace(blas) {
+                self.retired.push_back(old);
+            }
+        }
+        // Two poses of each geometry rebuilt in a frame (four before
+        // rebuilds were batched, when a frame rebuilt one at a time).
+        while self.retired.len() > (2 * count).max(4) {
             self.retired.pop_front();
         }
     }

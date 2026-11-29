@@ -1156,6 +1156,78 @@ impl InstancedRenderer {
         if self.deformers.iter().all(|d| d.pose.is_none()) {
             return;
         }
+        // Each posed geometry's CPU work (its triangles and normals as the
+        // buffers hold them, its refit hierarchy and coverage, its vertices
+        // for the hardware structure, its box) in parallel across
+        // geometries; then the uploads and hardware rebuilds, in order
+        // (BrainStem's 59 meshes: 6.5 ms of CPU a moving frame one by one,
+        // 3.9 ms so, 2026-11-29).
+        struct Posed {
+            index: usize,
+            words: Vec<[f32; 4]>,
+            normals: Vec<[f32; 4]>,
+            cov: Vec<f32>,
+            vertices: Vec<[f32; 3]>,
+            bounds: (Vec3, Vec3),
+        }
+        type Job<'a> = (usize, &'a mut Deformer, Vec<Tri>, Vec<[Vec3; 3]>);
+        let mut jobs: Vec<Job> = self
+            .deformers
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(k, d)| d.pose.take().map(|(t, n)| (k, d, t, n)))
+            .collect();
+        let pose =
+            |(index, d, tris, normals): &mut (usize, &mut Deformer, Vec<Tri>, Vec<[Vec3; 3]>)| {
+                let words: Vec<[f32; 4]> = tris
+                    .iter()
+                    .flatten()
+                    .zip(&d.tri_w)
+                    .map(|(v, &w)| [v.x, v.y, v.z, w])
+                    .collect();
+                let normals: Vec<[f32; 4]> = normals
+                    .iter()
+                    .flatten()
+                    .zip(&d.normal_w)
+                    .map(|(n, &w)| [n.x, n.y, n.z, w])
+                    .collect();
+                let cov = crate::hierarchy::refit_triangle_hierarchy(
+                    tris,
+                    &mut d.nodes,
+                    &d.items,
+                    d.root,
+                    d.first,
+                );
+                Posed {
+                    index: *index,
+                    words,
+                    normals,
+                    cov,
+                    vertices: tris.iter().flat_map(|t| t.map(|v| v.to_array())).collect(),
+                    bounds: mesh_bounds(tris),
+                }
+            };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 8)
+            .min(jobs.len());
+        let mut posed: Vec<Posed> = if threads <= 1 {
+            jobs.iter_mut().map(pose).collect()
+        } else {
+            let chunk = jobs.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = jobs
+                    .chunks_mut(chunk)
+                    .map(|part| scope.spawn(|| part.iter_mut().map(pose).collect::<Vec<Posed>>()))
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().expect("posing thread"))
+                    .collect()
+            })
+        };
+        drop(jobs);
+        posed.sort_by_key(|p| p.index);
         let buffer = |b: u32| {
             &self
                 .scene
@@ -1165,35 +1237,18 @@ impl InstancedRenderer {
                 .1
         };
         let node_size = std::mem::size_of::<NodeGpu>() as u64;
-        for d in &mut self.deformers {
-            let Some((tris, normals)) = d.pose.take() else {
-                continue;
-            };
-            let words: Vec<[f32; 4]> = tris
-                .iter()
-                .flatten()
-                .zip(&d.tri_w)
-                .map(|(v, &w)| [v.x, v.y, v.z, w])
-                .collect();
-            self.queue
-                .write_buffer(buffer(2), 48 * d.first as u64, bytemuck::cast_slice(&words));
-            let words: Vec<[f32; 4]> = normals
-                .iter()
-                .flatten()
-                .zip(&d.normal_w)
-                .map(|(n, &w)| [n.x, n.y, n.z, w])
-                .collect();
+        let mut structures: Vec<(usize, Vec<[f32; 3]>)> = Vec::new();
+        for p in posed {
+            let d = &self.deformers[p.index];
+            self.queue.write_buffer(
+                buffer(2),
+                48 * d.first as u64,
+                bytemuck::cast_slice(&p.words),
+            );
             self.queue.write_buffer(
                 buffer(24),
                 48 * d.first as u64,
-                bytemuck::cast_slice(&words),
-            );
-            let cov = crate::hierarchy::refit_triangle_hierarchy(
-                &tris,
-                &mut d.nodes,
-                &d.items,
-                d.root,
-                d.first,
+                bytemuck::cast_slice(&p.normals),
             );
             self.queue.write_buffer(
                 buffer(25),
@@ -1203,21 +1258,22 @@ impl InstancedRenderer {
             self.queue.write_buffer(
                 buffer(29),
                 4 * d.root as u64 * crate::hierarchy::COVERAGE_SAMPLES as u64,
-                bytemuck::cast_slice(&cov),
+                bytemuck::cast_slice(&p.cov),
             );
-            if let Some(hw) = &mut self.hw {
-                hw.rebuild_geometry(&self.device, &self.queue, d.geometry, &tris);
-            }
+            structures.push((d.geometry, p.vertices));
             if let Some(movers) = &mut self.movers {
-                movers.local[d.geometry] = mesh_bounds(&tris);
-                for (k, p) in movers.placements.iter().enumerate() {
-                    if p.geometry == d.geometry {
+                movers.local[d.geometry] = p.bounds;
+                for (k, place) in movers.placements.iter().enumerate() {
+                    if place.geometry == d.geometry {
                         movers.dirty[k] = true;
                         movers.deforming[k] = true;
                         movers.poses[k] += 1;
                     }
                 }
             }
+        }
+        if let Some(hw) = &mut self.hw {
+            hw.rebuild_geometries(&self.device, &self.queue, &structures);
         }
     }
 
