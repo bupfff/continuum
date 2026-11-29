@@ -2392,6 +2392,7 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
         cell_data[at + CELL_SHADE + 1u] = vec4<f32>(e, reach);
         cell_data[at + CELL_SHADE + 2u] = vec4<f32>(g, max(held, 1.0));
         atomicAdd(&cell_keys[h + CELL_GATHERED], 1u);
+        if (first) { atomicAdd(&cell_keys[h + CELL_FIRSTS], 1u); }
         if (cell_lack[0] > 0.0) { atomicAdd(&cell_keys[h + CELL_MISSED], 1u); }
         // Settled once a gather with every hit's cell there changes it by
         // under 2%: between two gathers of a cell, every other queued cell

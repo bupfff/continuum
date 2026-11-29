@@ -2850,7 +2850,7 @@ struct VcParams {
 
 // Per slot its key's fingerprint (0: empty), then the update queue, then
 // the header: head, tail, cells made, cells gathered, the gather's start
-// and count this frame, misses.
+// and count this frame, misses, first gathers.
 @group(0) @binding(119) var<storage, read_write> cell_keys: array<atomic<u32>>;
 // Per slot, `CELL_WORDS` vec4s: its point (w: level), its normal (w: the
 // bounces it holds, 0 until gathered), five channels (as bounce samples':
@@ -2879,6 +2879,7 @@ const CELL_GATHERED: u32 = 3u;
 const CELL_START: u32 = 4u;
 const CELL_COUNT: u32 = 5u;
 const CELL_MISSED: u32 = 6u;
+const CELL_FIRSTS: u32 = 7u;
 
 fn cells_on() -> bool {
     return (vc.cells2.z & 1u) != 0u;
@@ -3172,34 +3173,68 @@ fn cell_probe(p: vec3<f32>, n: vec3<f32>, level: u32) -> f32 {
     return -1.0;
 }
 
+// The light of the cell holding point `p` at `level` that serves it (turned
+// to `n` by its gradient; w 1), or w 0 if none does.
+fn cell_own_light(p: vec3<f32>, n: vec3<f32>, level: u32) -> vec4<f32> {
+    let s = cell_size(level);
+    let key = cell_key(level, vec3<i32>(floor(p / s)), cell_bucket(n));
+    let first = cell_lookup(key);
+    if (first == NONE) { return vec4<f32>(0.0); }
+    let more = min(bitcast<u32>(cell_data[first * CELL_WORDS + CELL_INFO].y), 3u);
+    for (var v = 0u; v <= more; v++) {
+        var slot = first;
+        if (v > 0u) { slot = cell_lookup(cell_variant(key, v)); }
+        if (slot == NONE) { continue; }
+        let at = slot * CELL_WORDS + CELL_SHADE;
+        let pn = cell_data[at];
+        let gh = cell_data[at + 2u];
+        if (gh.w >= 1.0 && dot(pn.xyz, n) >= 0.5 && abs(dot(p, pn.xyz) - pn.w) <= 0.5 * s) {
+            let turn = clamp(1.0 + dot(gh.xyz, n - pn.xyz), 0.0, 2.0);
+            return vec4<f32>(turn * cell_data[at + 1u].xyz, 1.0);
+        }
+    }
+    return vec4<f32>(0.0);
+}
+
 fn cell_light(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {
     let level = cell_level(d);
-    // Contact: the coarsest level at most `CELL_REACH` of the hits'
-    // distance of the cell holding the point (at most three finer), from
-    // that one cell; then the eight around the point there once.
-    var fine = level;
-    let reach = cell_probe(p, n, level);
-    if (reach >= 0.0) {
-        let want = u32(max(floor(log2(max(reach * CELL_REACH, 1e-6) / cell_base())), 0.0));
-        if (want < level) { fine = max(want, max(level, 3u) - 3u); }
+    // Anti-aliasing's extra samples at silhouettes: the cell holding the
+    // point alone (one lookup; the pixel's own sample reads the eight).
+    if (aa_sample_shading) {
+        for (var k = 0u; k < 4u; k++) {
+            let own = cell_own_light(p, n, level + k);
+            if (own.w > 0.0) { return own.xyz; }
+        }
+        return vec3<f32>(0.0);
     }
+    // Contact: the coarsest level at most `CELL_REACH` of the hits'
+    // distance of the cell holding the point (at most three finer, and no
+    // finer than a request tile), from that one cell; then the eight around
+    // the point there once.
+    let reach = cell_probe(p, n, level);
+    if (reach < 0.0) {
+        // No cell of its own at its level yet (a view just turned to, most
+        // likely none around either): asked for, and meanwhile the coarser
+        // cells holding the point in turn, one lookup each.
+        if (ask) { cell_ask(p, n, level, mesh); }
+        for (var k = 1u; k < 4u; k++) {
+            let c = cell_own_light(p, n, level + k);
+            if (c.w > 0.0) { return c.xyz; }
+        }
+        return vec3<f32>(0.0);
+    }
+    var fine = level;
+    let want = u32(max(floor(log2(max(reach * CELL_REACH, 1e-6) / cell_base())), 0.0));
+    // No finer than a request tile across: only one pixel a tile asks for
+    // cells, so finer ones would mostly never be made.
+    let tile = f32(vc.counts.z) * vc.params.y * d;
+    if (want < level) { fine = max(max(want, max(level, 3u) - 3u), cell_level_of(tile)); }
     let r = cell_read_light(p, n, fine);
     if (!r.own && ask) { cell_ask(p, n, fine, mesh); }
-    if (fine < level) {
-        // Finer cells covering the point whole stand alone; partly, they
-        // blend with its own level's by their coverage.
-        if (r.cover >= 0.99) { return r.e; }
-        let b = cell_read_light(p, n, level);
-        if (b.weight <= 0.05) { return select(vec3<f32>(0.0), r.e, r.weight > 0.05); }
-        if (r.weight <= 0.05) { return b.e; }
-        return mix(b.e, r.e, min(r.cover, 1.0));
-    }
+    // Finer cells serving the point stand alone (their light is normalised
+    // by their weight); none, its own level's.
     if (r.weight > 0.05) { return r.e; }
-    // None at its level yet: coarser levels in turn.
-    for (var k = 1u; k < 4u; k++) {
-        let c = cell_read_light(p, n, level + k);
-        if (c.weight > 0.05) { return c.e; }
-    }
+    if (fine < level) { return cell_read_light(p, n, level).e; }
     return vec3<f32>(0.0);
 }
 

@@ -812,6 +812,8 @@ pub struct CacheStats {
     pub cells_gathered: u32,
     /// Of those, gathers some of whose hits had no cell yet.
     pub cells_missed: u32,
+    /// Of those, first gathers.
+    pub cells_first: u32,
     /// Cells queued for a gather after the frame.
     pub cells_queued: u32,
     /// Cells made so far.
@@ -1371,8 +1373,8 @@ struct Readback {
 }
 
 /// World-space bounce cells (M35): the header's words past the queue (head,
-/// tail, cells made, cells gathered, the gather's start and count, misses),
-/// and a slot's bytes.
+/// tail, cells made, cells gathered, the gather's start and count, misses,
+/// first gathers), and a slot's bytes.
 const CELL_HEADER: u32 = 16;
 const CELL_BYTES: u64 = 192;
 /// The header's bytes read back each frame.
@@ -1593,12 +1595,16 @@ pub(crate) struct VirtualCache {
     /// The frame and submission whose slot use `used_readback` holds.
     used_pending: Option<(u32, wgpu::SubmissionIndex)>,
     used_requested: bool,
-    /// The cells' counters last read back (made, gathered, missed).
-    cells_seen: [u32; 3],
+    /// The cells' counters last read back (made, gathered, missed, first
+    /// gathers).
+    cells_seen: [u32; 4],
     /// Cells planned to gather in the frame (M35).
     cells_now: u32,
-    /// A gather's GPU time, measured and smoothed (0 until known).
+    /// A re-gather's GPU time (a first gather counts two), measured and
+    /// smoothed (0 until known).
     cell_ms: f32,
+    /// Cells made and not gathered yet, as last read back.
+    cells_fresh: u32,
     /// The frame time the cells may fill to (0: no frame target).
     cells_target_ms: f32,
     /// Cells waiting as last read back: queued, and made in that frame.
@@ -2221,9 +2227,10 @@ impl VirtualCache {
             used_readback,
             used_pending: None,
             used_requested: false,
-            cells_seen: [0; 3],
+            cells_seen: [0; 4],
             cells_now: 0,
             cell_ms: 0.0,
+            cells_fresh: 0,
             cells_target_ms: 0.0,
             cells_waiting: 0,
             budget: if options.frame_target_ms > 0.0 {
@@ -3593,9 +3600,19 @@ impl VirtualCache {
             }
             self.budget = self.budget.clamp(MIN_BUDGET.min(cap_most), cap_most);
         }
-        // The cells' time (M35): the frame target, with the pages' allowance
-        // where rendering alone overruns it (M22 gate 5).
-        self.cells_target_ms = if target > 0.0 { limit(target) } else { 0.0 };
+        // The cells' time (M35): the frame target and the frame period's
+        // cap, as the pages', with their allowance where rendering alone
+        // overruns them (M22 gate 5).
+        let cap_ms = self.dialed_ms(self.options.frame_budget_ms);
+        self.cells_target_ms = if target > 0.0 {
+            if cap_ms > 0.0 {
+                limit(target).min(limit(cap_ms))
+            } else {
+                limit(target)
+            }
+        } else {
+            0.0
+        };
         // The frame period's cap (M14 gate 9), with a frame target only.
         let budget_ms = self.dialed_ms(self.options.frame_budget_ms);
         if budget_ms > 0.0
@@ -3644,7 +3661,9 @@ impl VirtualCache {
             let left = if target > 0.0 && timed {
                 let m = &self.model;
                 let ms = target - m.render - m.latency - m.cost * self.spent as f32;
-                (ms.max(0.0) / self.cell_ms) as u32
+                // Fresh cells' first gathers count two re-gathers.
+                let fresh = self.cells_fresh as f32 / self.cells_waiting.max(1) as f32;
+                (ms.max(0.0) / (self.cell_ms * (1.0 + fresh.min(1.0)))) as u32
             } else {
                 (self.budget as u32).saturating_sub(self.spent) / CELL_COST
             };
@@ -3806,8 +3825,11 @@ impl VirtualCache {
                 && let Some(t) = ms(stamps[4], stamps[5])
             {
                 record.gpu_cells_ms = t;
+                // In re-gathers' worth: a first gather (direct light and sky
+                // at its hits by rays too) counts two.
+                let units = record.cells_gathered + record.cells_first;
                 if record.cells_gathered >= 32 {
-                    let each = t / record.cells_gathered as f32;
+                    let each = t / units as f32;
                     self.cell_ms = if self.cell_ms > 0.0 {
                         0.8 * self.cell_ms + 0.2 * each
                     } else {
@@ -3825,13 +3847,16 @@ impl VirtualCache {
         if self.options.bounce_cells {
             let at = (self.cells_at(tiles as u64) / 4) as usize;
             let h = &words[at..at + CELL_STATS_BYTES as usize / 4];
-            let now = [h[2], h[3], h[6]];
+            let now = [h[2], h[3], h[6], h[7]];
             let record = &mut self.log[frame as usize - 1];
             record.cells_made = now[0].wrapping_sub(self.cells_seen[0]);
             record.cells_gathered = now[1].wrapping_sub(self.cells_seen[1]);
             record.cells_missed = now[2].wrapping_sub(self.cells_seen[2]);
+            record.cells_first = now[3].wrapping_sub(self.cells_seen[3]);
             record.cells_queued = h[1].wrapping_sub(h[0]);
             self.cells_waiting = record.cells_queued + record.cells_made;
+            // Cells made and never gathered yet, of those waiting.
+            self.cells_fresh = h[2].wrapping_sub(h[7]);
             record.cells = now[0];
             record.cells_debug = [h[8], h[9], h[10], h[11], h[12]];
             self.cells_seen = now;

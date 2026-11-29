@@ -87,6 +87,53 @@ fn main() -> std::io::Result<()> {
         }
     }
     println!("settled: {settled:?}");
+    // `CELLS_MOVE=1`: the case's motion, each pass alone in every eighth
+    // frame (the median per pass over those).
+    if std::env::var_os("CELLS_MOVE").is_some() {
+        let n = 240;
+        let mut profiles = Vec::new();
+        for f in 1..=n {
+            let x = f as f32 / n as f32;
+            let camera = case.camera_at(x * x * (3.0 - 2.0 * x));
+            if f % 60 == 0
+                && let Some(st) = r.stats()
+            {
+                println!(
+                    "  moving frame {f}: cells {} made {} gathered {} planned {}, reads/probe miss/refine/none/asks {:?}",
+                    st.cells, st.cells_made, st.cells_gathered, st.cells_planned, st.cells_debug
+                );
+            }
+            if f % 8 == 0 {
+                profiles.push(r.render_profiled(camera, &view));
+            } else {
+                r.render(camera, &view);
+                r.wait();
+            }
+        }
+        let names: Vec<&str> = profiles[0].camera_passes.iter().map(|p| p.0).collect();
+        for (k, name) in names.iter().enumerate() {
+            let mut t: Vec<f64> = profiles
+                .iter()
+                .filter_map(|p| p.camera_passes.get(k).map(|c| c.1.as_secs_f64() * 1e3))
+                .collect();
+            t.sort_by(f64::total_cmp);
+            println!("  moving {name}: {:.3} ms", t[t.len() / 2]);
+        }
+        let mut bake: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+        for p in &profiles {
+            for (name, d) in p.bake_passes.iter().filter(|(n, _)| !n.is_empty()) {
+                bake.entry(name).or_default().push(d.as_secs_f64() * 1e3);
+            }
+        }
+        for (name, mut t) in bake {
+            t.sort_by(f64::total_cmp);
+            println!(
+                "  moving bake {name}: median {:.3} ms over {} frames",
+                t[t.len() / 2],
+                t.len()
+            );
+        }
+    }
     // `CELLS_CHECK=1`: slots whose key is set against their data.
     if std::env::var_os("CELLS_CHECK").is_some()
         && let Some((keys, data)) = r.read_cells()
@@ -140,8 +187,9 @@ fn main() -> std::io::Result<()> {
             }
         }
     }
-    // The settled frame: the median of 60 more.
-    if settled.is_some() {
+    // The settled frame: the median of 60 more (with `CELLS_PROFILE`, also
+    // where it did not settle).
+    if settled.is_some() || std::env::var_os("CELLS_PROFILE").is_some() {
         let mut times: Vec<f64> = (0..60)
             .map(|_| {
                 let t = Instant::now();

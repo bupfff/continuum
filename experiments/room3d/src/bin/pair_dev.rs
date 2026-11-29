@@ -4,7 +4,8 @@
 //! against Cycles. `SC_ONLY=a,b`: only those scenes. `PAIR_OPTION=hit_rays`:
 //! `CacheOptions::hit_rays` instead (the values 0 and 1); `one_level` the
 //! same; `bounces` (`CacheOptions::bounces`). `SC_ONLY=field_sun` adds the
-//! viewer's field (the sun alone), not one of the seven. `direct_rays`:
+//! viewer's field (the sun alone), not one of the seven; `clay_sponza`
+//! Sponza in clay. `bounce_cells`: `CacheOptions::bounce_cells`. `direct_rays`:
 //! `CacheOptions::direct_rays` (E3's rays from texels' centres). `area`: 0 the
 //! area texels as M22 gate 10 left them, 1 flat texels too over the top 10
 //! mips. `PAIR_PASSES=<n>`:
@@ -16,6 +17,7 @@
 use std::path::Path;
 use std::time::Instant;
 
+use continuum::glam::Vec3;
 use room3d::scorecard::*;
 
 fn main() -> std::io::Result<()> {
@@ -35,11 +37,26 @@ fn main() -> std::io::Result<()> {
     let (a, b) = (value("PAIR_A", 1), value("PAIR_B", 2));
     let mut all = cases(&root.join("assets"));
     all.push(("field_sun", Box::new(field_sun_case) as Build));
+    // `clay_sponza`: Sponza in clay (`scorecard::clay`), not one of the
+    // seven.
+    let sponza_path = root.join("assets/khronos/Models/Sponza/glTF/Sponza.gltf");
+    all.push((
+        "clay_sponza",
+        Box::new(move || {
+            clay(gltf_case(
+                "sponza",
+                sponza_path.clone(),
+                Some((Vec3::new(5.0, 0.3, -3.4), Vec3::new(-10.0, 0.0, -2.0), 60.0)),
+                Motion::Walk(3.0, 30.0),
+                8192,
+            ))
+        }) as Build,
+    ));
     let builds: Vec<_> = all
         .into_iter()
         .filter(|(n, _)| match &only {
             Some(o) => o.iter().any(|x| x == n),
-            None => *n != "field_sun",
+            None => *n != "field_sun" && *n != "clay_sponza",
         })
         .collect();
     let option = std::env::var("PAIR_OPTION").unwrap_or_else(|_| "bounce_rays".into());
@@ -54,6 +71,7 @@ fn main() -> std::io::Result<()> {
             "capped_rays" => case.capped_rays = Some(v != 0),
             "lag_rays" => case.lag_rays = Some(v != 0),
             "bounce_hit_rays" => case.bounce_hit_rays = Some(v != 0),
+            "bounce_cells" => case.bounce_cells = Some(v != 0),
             // `bounce_hit_rays` with one bounce ray a bin (1), or neither (0).
             "hit_rays_one" => {
                 if v != 0 {

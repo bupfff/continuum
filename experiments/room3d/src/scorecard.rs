@@ -294,7 +294,7 @@ impl Case {
         }
         // Development: `SC_CELLS=1` with `CacheOptions::bounce_cells`;
         // `SC_CELL_ANGLE`, `SC_CELL_BASE`, `SC_CELL_BOUNCES`,
-        // `SC_CELL_BUDGET` for its settings.
+        // `SC_CELL_BUDGET`, `SC_CELL_SLOTS` for its settings.
         if std::env::var_os("SC_CELLS").is_some() {
             cache_options.bounce_cells = true;
         }
@@ -310,6 +310,9 @@ impl Case {
         }
         if let Some(n) = env_f32("SC_CELL_BUDGET") {
             cache_options.cell_budget = n as u32;
+        }
+        if let Some(n) = env_f32("SC_CELL_SLOTS") {
+            cache_options.cell_slots = n as u32;
         }
         // Development: `SC_LAG_RAYS=1` with `CacheOptions::lag_rays`.
         if std::env::var_os("SC_LAG_RAYS").is_some() {
