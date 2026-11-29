@@ -3371,6 +3371,14 @@ fn area_flat() -> bool {
     return (vc.extra.y & 0x20000000u) != 0u;
 }
 
+// E3 (`docs/REVIEW.md` §8, the primitive audit; a diagnostic,
+// `CONTINUUM_DIRECT_RAYS`): every texel's share of each static light from
+// this many hardware rays from its centre (extra.x bits 8–15, in sixteens),
+// its cone not walked; 0: off.
+fn direct_rays() -> u32 {
+    return ((vc.extra.x >> 8u) & 0xffu) * 16u;
+}
+
 // `CacheOptions::area_spread` (extra.y bit 23): a texel's 64 rays spread
 // over the light, each counted by its form factor (M26 gate 1).
 fn area_spread() -> bool {
@@ -3494,7 +3502,9 @@ fn vc_bake(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
     let back = on && open <= 0.0 && mj == NONE && faces_light(lights[l], s.apex, toward);
     let seen = select(open, unshadowed_rect(s.apex, toward, lights[l]), back);
     skip_triangle = select(vec2<u32>(NONE), vec2<u32>(t.m, s.tri), back);
-    let value = hit_irradiance_rect(on && (!on_lattice || overflow), 0u, s.apex, select(s.normal, toward, back), lights[l]);
+    // E3's rays alone: no cone for a static light (its rays come after).
+    let rays_only = direct_rays() > 0u && mj == NONE && !is_sphere(lights[l]);
+    let value = hit_irradiance_rect(on && (!on_lattice || overflow) && !rays_only, 0u, s.apex, select(s.normal, toward, back), lights[l]);
     skip_triangle = vec2<u32>(NONE);
     // A window too wide for the cone (clipped, or a grazing sliver; DESIGN
     // §8 "Wide light cones"): listed for rays to the light (M5 gate 15),
@@ -3536,7 +3546,7 @@ fn vc_bake(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
     }
     // A coarse texel (M22 gate 9): listed for rays from points over its
     // area, which overwrite the cone's value (static lights).
-    if (listed && on && mj == NONE && area_texel(t)) {
+    if (listed && on && mj == NONE && (area_texel(t) || rays_only)) {
         let q = atomicAdd(&wide_list[0], 1u);
         if (q + 1u < arrayLength(&wide_list)) { atomicStore(&wide_list[q + 1u], j | AREA_TAG); }
     }
@@ -5421,7 +5431,7 @@ fn bounce_gather(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<fun
     let before = *sum;
     // The hit's own emission (M10 gate 11): radiance over the bin's
     // projected solid angle; no page needed.
-    if (vc.extra.x == 1u) {
+    if ((vc.extra.x & 1u) == 1u) {
         (*sum)[IND_GLOW] += bounce_emission_at(hit.mesh, hit.tri, p, hit.distance * IND_BIN_ANGLE) * w;
     }
     // The page at the hit, at the mip of the bin's footprint or the finest

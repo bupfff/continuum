@@ -299,6 +299,13 @@ pub struct CacheOptions {
     /// diffuse part loses what the specular layer gains. On by default (M27
     /// gate 2, with `lobe_light`).
     pub dielectric_exact: bool,
+    /// Diagnostics (E3, `docs/REVIEW.md` §8, the primitive audit): with
+    /// `area_texels` and hardware rays, every texel's share of each static
+    /// rect light from this many hardware rays from its centre (a multiple
+    /// of 16; a lattice over the light, weighted by form factor) instead of
+    /// its cone; 0 (the default): off.
+    #[doc(hidden)]
+    pub direct_rays: u32,
     /// Far bounce hits lit by rays (M23 gate 1): with one bounce, a hit whose
     /// footprint asks for its chart's top mip (a distant boulder) reads no
     /// page; its direct light is the unshadowed light at the hit times one
@@ -526,6 +533,7 @@ impl Default for CacheOptions {
             area_spread: true,
             lobe_light: true,
             dielectric_exact: true,
+            direct_rays: 0,
             far_rays: false,
             last_rays: false,
             far_samples: false,
@@ -2355,7 +2363,8 @@ impl VirtualCache {
             // gate 3).
             // z: probe pixels (M4 gate 13).
             extra: [
-                (self.options.indirect && self.options.emission_bounce) as u32,
+                (self.options.indirect && self.options.emission_bounce) as u32
+                    | (self.options.direct_rays / 16).min(255) << 8,
                 self.extra_y(),
                 self.probes(),
                 self.options.aa_rays.max(0.0).to_bits(),
@@ -4156,6 +4165,10 @@ impl VirtualCache {
     fn area_page(&self, m: u32, c: u32, mip: u32) -> bool {
         if !(self.options.area_texels && self.area_rays) {
             return false;
+        }
+        // E3's rays alone list every texel.
+        if self.options.direct_rays > 0 {
+            return true;
         }
         let mut top = 0;
         while top < 30 && self.grid(c, m, top) != [1, 1] {

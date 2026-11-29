@@ -1381,7 +1381,7 @@ fn far_point(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<functio
     let geometric = normal_to_world(hit.mesh, cross(tris[tv + 1u].xyz - tris[tv].xyz, tris[tv + 2u].xyz - tris[tv].xyz));
     if (dot(geometric, dir) > 0.0) { return FarPoint(false, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0)); }
     let footprint = hit.distance * IND_BIN_ANGLE;
-    if (vc.extra.x == 1u) {
+    if ((vc.extra.x & 1u) == 1u) {
         (*sum)[IND_GLOW] += bounce_emission_at(hit.mesh, hit.tri, p, footprint) * w;
     }
     let hn = shading_normal(hit.mesh, hit.tri, p, -dir);
@@ -1659,7 +1659,7 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
         if (p.ok && surface_inside && dot(p.normal, centre.normal) < 0.866) { atomicStore(&area_curves, 1u); }
     }
     workgroupBarrier();
-    let curved = atomicLoad(&area_curves) == 1u || area_flat();
+    let curved = atomicLoad(&area_curves) == 1u || area_flat() || direct_rays() > 0u;
     // x: the rays' visible weight, y: their whole weight, z: points on the
     // surface (each lane a quarter of its point), w: the points' unshadowed
     // light (a quarter each lane). Without `area_spread` a ray weighs a
@@ -1669,7 +1669,33 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
     // from Cycles, pooled 1.72%; development for M26 gate 1).
     var acc = vec4<f32>(0.0);
     let spread = area_spread() && !is_sphere(r);
-    if (listed && t.inside && curved) {
+    // E3's rays alone (`direct_rays`): every ray from the texel's centre,
+    // `n_rays` of them over the light (a lattice with distinct rows and
+    // columns), each lane up to `n_rays / 64`.
+    let n_rays = direct_rays();
+    if (n_rays > 0u) {
+        if (listed && t.inside && centre.ok) {
+            acc.z = 1.0;
+            let seen = unshadowed_rect(centre.apex, centre.normal, r) * spot_falloff(r, normalize(centre.apex - light_center(r)));
+            if (seen > 0.0) {
+                acc.w = seen;
+                let nl = normalize(cross(r.edge_u.xyz, r.edge_v.xyz));
+                let o = centre.apex + centre.normal * surface_offset(length(centre.apex));
+                let step = u32(round(f32(n_rays) * 0.6180340)) | 1u;
+                for (var i = li; i < n_rays; i += 64u) {
+                    let uv = (vec2<f32>(f32(i), f32((i * step) % n_rays)) + 0.5) / f32(n_rays);
+                    let d = r.corner.xyz + r.edge_u.xyz * uv.x + r.edge_v.xyz * uv.y - o;
+                    let dist = length(d);
+                    let dir = d / dist;
+                    let weight = max(dot(centre.normal, dir), 0.0) * abs(dot(nl, dir)) / (dist * dist);
+                    acc.y += weight;
+                    if (weight > 0.0 && hw_segment_open_but(o, dir, dist * 0.999, NONE)) { acc.x += weight; }
+                }
+            }
+        }
+        // Lane 0's point counts once.
+        if (li != 0u) { acc.z = 0.0; acc.w = 0.0; }
+    } else if (listed && t.inside && curved) {
         let s = area_point(t, li / 4u);
         if (s.ok && surface_inside) {
             acc.z = 0.25;
@@ -1723,7 +1749,7 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
         // precise at the texel's centre, and the rays take over only where
         // the texel's area really differs from its centre (shadow detail
         // within it, a coarse cone dark over a boulder field).
-        if (spread && atomicLoad(&area_curves) == 0u) {
+        if (spread && n_rays == 0u && atomicLoad(&area_curves) == 0u) {
             let cone = pool[at];
             let scale = select(max(unshadowed, 1e-9), 1.0, shares);
             value = mix(cone, value, smoothstep(0.04, 0.08, abs(value - cone) / scale));
