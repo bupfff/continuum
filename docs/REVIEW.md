@@ -329,6 +329,18 @@ or withdrawn.
 
 ## 9. Order, and how it fits phase 1
 
+*Progress (2026-11-28):*
+- **Done:**
+  - E1 (M26 G1, fixed);
+  - Sponza's specular layer (M27 G2: 23.94% → 20.73%);
+  - E2 (time to accuracy in the scorecard);
+  - E3 (M28 G1);
+  - E7;
+  - E8.
+- **Found by E2:** M29, Sponza's cold start, waiting on a decision
+  (`docs/results/m29-development.md`).
+- **Left:** E4, E5 (attended) and E6.
+
 Phase 1 ("strengthen the basics") stays the frame. These items slot into
 it:
 

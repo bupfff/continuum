@@ -2105,25 +2105,24 @@ estimates, and gates fail often, so treat them as ranges.
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-11-28, twentieth session, v0.3.2 + M28).**
+**Start here (updated 2026-11-28, end of the twentieth session, v0.3.2 + M28).**
 History lives in git and `docs/results/`; the plan below.
 - **Now:** phase 1 (strengthen the basics) in `docs/REVIEW.md`'s order,
   measured by the basics scorecard (`cargo run --release -p room3d --bin
-  scorecard`, now with a time-to-accuracy table). From Cycles: Sponza
-  20.72%, the field 1.24%, the room 5.85%, the movers 5.07%, the helmet
-  4.45%, Fox 2.05%, BrainStem 3.28%. This session:
-  - E1 → M26 G1: soft shadows on small charts were four hard ones;
+  scorecard`, with a time-to-accuracy table). From Cycles: Sponza 20.72%,
+  the field 1.24%, the room 5.85%, the movers 5.07%, the helmet 4.45%, Fox
+  2.05%, BrainStem 3.28%. This session:
+  - E1 → M26 G1: small objects' soft shadows were four hard ones;
   - M27 G2: rough lobes weigh where light comes from, exact dielectric
-    Fresnel (Sponza 23.94% → 20.73%; G1 failed on speed);
-  - E2: time to accuracy (Sponza 226% from settled at 16 s from cold);
-  - E8: literature (`e8-literature.md`).
+    Fresnel (Sponza 23.94% → 20.73%);
+  - E2: time to accuracy; E3 → M28 G1: cones win soft shadows near
+    occluders; E7: the paradigm sentence rewritten; E8: literature.
 - **Next:** (1) the user's call on M29: `request_split` fixes Sponza's
-  cold start (unshadowed curtains 20–30 s → under 1% of pixels without a
-  page at 1.3 s) but costs the movers 0.46 points against Cycles, which
-  the gate's bar forbids (`m29-development.md`); (2) E4, the error-first
-  dial; (3) the field under a sun alone: Cycles' view is 99% dark, ours
-  lit (`m28-gate1.md`). E5 (BrainStem) attended only. Done this session:
-  E1/M26, M27, E2, E3/M28, E7, E8.
+  cold start (curtains unshadowed 20–30 s → 1.3 s) but costs the movers
+  0.46 points against Cycles, which its gate's bar forbids
+  (`m29-development.md`); (2) E4, the error-first dial; (3) the field
+  under a sun alone: Cycles' view is 99% dark, ours lit
+  (`m28-gate1.md`). E5 (BrainStem) attended only.
 - **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
   changes alone and short first, read `gpuEvent-*.ips` after one. The
   user runs `dist/Continuum Viewer.app`: rebuild it after viewer changes

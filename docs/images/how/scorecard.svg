@@ -19,20 +19,20 @@
 <text x="30" y="124" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">3 million triangles, sun and sky</text>
 <rect x="300" y="94" width="304.3" height="12" rx="3" fill="#5b6577"/>
 <text x="610.3" y="105" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">30.43%</text>
-<rect x="300" y="110" width="239.0" height="12" rx="3" fill="#ffc15e"/>
-<text x="545.0" y="121" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">23.90%</text>
+<rect x="300" y="110" width="207.2" height="12" rx="3" fill="#ffc15e"/>
+<text x="513.2" y="121" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">20.72%</text>
 <text x="30" y="156" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#f2eee6" text-anchor="start">Closed room</text>
 <text x="30" y="174" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">one skylight panel, light bouncing</text>
 <rect x="300" y="144" width="465.5" height="12" rx="3" fill="#5b6577"/>
 <text x="771.5" y="155" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">46.55%</text>
-<rect x="300" y="160" width="58.4" height="12" rx="3" fill="#ffc15e"/>
-<text x="364.4" y="171" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">5.84%</text>
+<rect x="300" y="160" width="58.5" height="12" rx="3" fill="#ffc15e"/>
+<text x="364.5" y="171" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">5.85%</text>
 <text x="30" y="206" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#f2eee6" text-anchor="start">Room with movers</text>
 <text x="30" y="224" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">a ball and a cube moving</text>
 <rect x="300" y="194" width="444.6" height="12" rx="3" fill="#5b6577"/>
 <text x="750.6" y="205" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">44.46%</text>
-<rect x="300" y="210" width="50.4" height="12" rx="3" fill="#ffc15e"/>
-<text x="356.4" y="221" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">5.04%</text>
+<rect x="300" y="210" width="50.7" height="12" rx="3" fill="#ffc15e"/>
+<text x="356.7" y="221" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">5.07%</text>
 <text x="30" y="256" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#f2eee6" text-anchor="start">Boulder field</text>
 <text x="30" y="274" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">a million boulders, sun and sky</text>
 <rect x="300" y="244" width="16.8" height="12" rx="3" fill="#5b6577"/>
@@ -43,14 +43,14 @@
 <text x="30" y="324" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">metal, normal maps, emission</text>
 <rect x="300" y="294" width="44.6" height="12" rx="3" fill="#5b6577"/>
 <text x="350.6" y="305" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">4.46%</text>
-<rect x="300" y="310" width="44.4" height="12" rx="3" fill="#ffc15e"/>
-<text x="350.4" y="321" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">4.44%</text>
+<rect x="300" y="310" width="44.5" height="12" rx="3" fill="#ffc15e"/>
+<text x="350.5" y="321" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">4.45%</text>
 <text x="30" y="356" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#f2eee6" text-anchor="start">Fox</text>
 <text x="30" y="374" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">a skinned character</text>
 <rect x="300" y="344" width="87.3" height="12" rx="3" fill="#5b6577"/>
 <text x="393.3" y="355" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">8.73%</text>
-<rect x="300" y="360" width="20.6" height="12" rx="3" fill="#ffc15e"/>
-<text x="326.6" y="371" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">2.06%</text>
+<rect x="300" y="360" width="20.5" height="12" rx="3" fill="#ffc15e"/>
+<text x="326.5" y="371" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">2.05%</text>
 <text x="30" y="406" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#f2eee6" text-anchor="start">BrainStem</text>
 <text x="30" y="424" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">59 skinned meshes</text>
 <rect x="300" y="394" width="94.7" height="12" rx="3" fill="#5b6577"/>

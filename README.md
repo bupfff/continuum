@@ -168,7 +168,7 @@ Cycles, after every change that may move them
 ([`docs/results/basics-scorecard.md`](docs/results/basics-scorecard.md)):
 
 <p align="center">
-  <img alt="Bar chart: error from Cycles for seven scenes at the start of phase 1 and now: Sponza 30.43% to 23.90%, closed room 46.55% to 5.84%, room with movers 44.46% to 5.04%, boulder field 1.68% to 1.24%, DamagedHelmet 4.46% to 4.44%, Fox 8.73% to 2.06%, BrainStem 9.47% to 3.28%" src="docs/images/how/scorecard.svg" width="860">
+  <img alt="Bar chart: error from Cycles for seven scenes at the start of phase 1 and now: Sponza 30.43% to 20.72%, closed room 46.55% to 5.85%, room with movers 44.46% to 5.07%, boulder field 1.68% to 1.24%, DamagedHelmet 4.46% to 4.45%, Fox 8.73% to 2.05%, BrainStem 9.47% to 3.28%" src="docs/images/how/scorecard.svg" width="860">
 </p>
 
 The comparisons below are Continuum's cached lighting, settled, against
@@ -209,6 +209,8 @@ Selected numbers (1280×720, Apple M4, release builds):
 | Changing a light's color | free: nothing is re-computed, and diffuse light stays exact (rough reflections keep their old direction weighting, M27) | M5 G6 |
 | Anti-aliasing at edges, in a slow turn | 0.31–0.38× one ray's error; frame-to-frame 0.30–0.42× | M15 G1 |
 | Thin glass against Cycles | 5.08% (drawn opaque 85%, as alpha blending 14%); 1.22× the frame | M16 G2 |
+| A large light's soft shadow on a small object | 0.43% from Cycles in the penumbra (34.60% when coarse texels' rays all aimed at four points of the light) | M26 G1 |
+| Sponza (3 million triangles) against Cycles | 20.73%, rough reflections weighing where light comes from (23.94% before; 30.43% at the start of phase 1) | M27 G2 |
 
 ### How it compares
 
@@ -395,11 +397,16 @@ App::new()
 - **Bounce light costs time to settle at scale.** On by default
   (1.06–1.12× the frame and about 190 MB of GPU memory): the
   million-boulder field under its sun and sky settles in about 10 s, Sponza
-  in about 30 s. Under a sun alone (two bounces) the field still takes
+  in about 40–50 s. Under a sun alone (two bounces) the field still takes
   minutes. Not yet with moving lights.
+- **Sponza from cold** shows some surfaces unshadowed for 20–30 s: a bounce
+  or reflection ray's request for a page can hide the pixels' own. The fix
+  (`CacheOptions::request_split`, off) brings that to 1.3 s but moves a
+  closed room with movers 0.46 points further from Cycles, so it awaits a
+  decision ([M29](docs/results/m29-development.md)).
 - **Real assets still come further from Cycles than test scenes:** Sponza
-  is 24% from Cycles (bounce light's sampling of small bright patches, and
-  materials), against 1.1–7% for the scorecard's other scenes.
+  is 21% from Cycles (its rough reflections and bounce light), against
+  1.2–6% for the scorecard's other scenes.
 - **Detail smaller than a pixel** still shimmers far away: anti-aliasing
   smooths edges, but a field of tiny distant objects needs the
   experimental sub-pixel path (static scenes), where anti-aliasing costs
@@ -437,9 +444,11 @@ nothing). The work runs in three phases:
    bounce light by default (a closed room 46.6% → 6.9% from Cycles),
    characters in motion (pixels without lighting 38% → 2.2%), a fix that
    brought Sponza from 30.4% to 23.6%, coarse texels that average their
-   area, and bounce light that settles everywhere on the scorecard (the
-   boulder field in 9 s, Sponza in 31 s). Next: the field under a sun
-   alone, and the rest of Sponza's gap.
+   area, bounce light that settles everywhere on the scorecard, soft
+   shadows that stay soft on small objects, and rough reflections that see
+   where light comes from (Sponza 23.9% → 20.7%). The renderer was also
+   reviewed against its own claims ([docs/REVIEW.md](docs/REVIEW.md)).
+   Next: Sponza from cold, and an accuracy target that steers the bake.
 2. **Compatibility:** the glTF features and effects still missing (a second
    texture coordinate set, the remaining material extensions, particles,
    decals, animated emission), checked by a compatibility scorecard.
