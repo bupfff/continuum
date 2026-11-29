@@ -324,7 +324,9 @@ pub struct CacheOptions {
     /// bounces from its page's samples. Read from pages, a hit's direct
     /// light and sky came out about a fifth low (clay Sponza, one bounce:
     /// 0.0099 against 0.0107 by rays and Cycles' 0.0109). With hardware
-    /// rays.
+    /// rays. Experimental (M34, `docs/results/m34-development.md`): the
+    /// movers 5.53% → 5.07% from Cycles, but scenes with two bounces
+    /// settle up to 1.4× slower; off by default.
     pub bounce_hit_rays: bool,
     /// Deforming objects' shadows by rays (M33): while a deforming object
     /// takes new poses, its shadows are not re-baked (its catch-up waits

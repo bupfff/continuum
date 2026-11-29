@@ -54,6 +54,13 @@ fn main() -> std::io::Result<()> {
             "capped_rays" => case.capped_rays = Some(v != 0),
             "lag_rays" => case.lag_rays = Some(v != 0),
             "bounce_hit_rays" => case.bounce_hit_rays = Some(v != 0),
+            // `bounce_hit_rays` with one bounce ray a bin (1), or neither (0).
+            "hit_rays_one" => {
+                if v != 0 {
+                    case.bounce_hit_rays = Some(true);
+                    case.bounce_rays = Some(1);
+                }
+            }
             _ => case.bounce_rays = Some(v),
         }
         case

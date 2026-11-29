@@ -2128,9 +2128,12 @@ History lives in git and `docs/results/`; the plan below.
   - E5 → M33, deforming objects' shadows by rays: opt-in
     (`lag_rays`), G1 not run (BrainStem's moving median 0.82–0.85×
     against 0.75×; its p99 0.39×, its stop error 12% → 4%).
-- **Next:** (1) Clay Sponza is 20–30% darker than Cycles' four bounces,
-  and more explicit bounces do not converge (`basics-scorecard.md`, last
-  section): find where bounce light is lost. (2) Each page's bounce and
+  - M34: a bounce hit read from its page brings a fifth less light than
+    rays; `bounce_hit_rays` (opt-in) fixes the energy, G1 not run (its
+    cost: the movers settle 1.42× slower).
+- **Next:** (1) The page path's missing fifth at bounce hits
+  (`m34-development.md`): found, the gain comes free; then Sponza at two
+  bounces. (2) Each page's bounce and
   sky samples' cost: what holds the field's settling and BrainStem's
   moving frames under `lag_rays` (`m31-`, `m33-development.md`). (3)
   Sponza's anti-aliasing (about 13 ms of its 25 ms of camera passes).
@@ -2933,6 +2936,7 @@ let frame = renderer.render(&camera); // frame.image, frame.certified_error
 | M31 small lights by rays (M28's sun row) | A sun's texels by rays, no cone | Development (`docs/results/m31-development.md`): E3's `direct_rays` settled the field 2.5× sooner but leaked on curved meshes (Sponza 57%); a sun's texels by the area pass's rays cut the cone pass 3.03 → 1.72 ms a frame, but settling did not follow (field 29.2 → 24.7 s, Sponza 40.2 → 41.4 s, within the runs' spread): the bake is held by the 11 ms frame cap and each page's bounce and sky samples. `direct_rays`' speed came from back-facing texels left dark. **Parked**, reverted, gate not run | 0 |
 | M32 capped cones to rays (E6's foliage) | Cones that walk too far hand their texel to rays | E6's foliage: cones toward a large light through cut-out leaves walked to their 4,096 cap (15–17 ms a frame). `CacheOptions::capped_rays` (opt-in): such cones stop at 512 and the area pass's rays give the texel its share (where the light is above its horizon). Development (`docs/results/m32-development.md`): the foliage settles in half the time in every run, Sponza's moving p99 0.57×, quality within 0.2 points; G1 **not run**: its rehearsal's foliage p99 0.80× against a 0.6× bar (0.62–0.82× in three later runs). G2's candidate (with movers too) slowed the movers' room 1.19× and left BrainStem's median unchanged: stub withdrawn | 1 (0 spent) |
 | M33 deforming objects' shadows by rays (`docs/REVIEW.md` E5) | No re-bakes while a deforming object poses; rays light its shadows | Posing and skinning made parallel (BrainStem's posing 6.5 → 3.9 ms of CPU a moving frame; output unchanged). `CacheOptions::lag_rays` (opt-in): while a deforming object poses, its shadows are not re-baked (its catch-up after it stops covers every box it swept); pixels in the region its lighting lags take that light's share from per-pixel hardware rays (`docs/results/m33-development.md`). BrainStem: moving p99 0.39× (under E5's 33 ms), 4.4% from settled at the stop against 11–12%, settling again 3.7 s against 6.0 s, its settled image unchanged; Fox 0.79× moving. G1 **not run**: BrainStem's moving median 0.82–0.85× against a 0.75× bar (B's frames sit at their own floor, about 25 ms) | 1 (0 spent) |
+| M34 bounce hits lit by rays (clay Sponza) | A bounce hit's direct light and sky from rays at every level | Clay Sponza against Cycles at equal bounces (`docs/results/m34-development.md`): a bounce hit read from its page brings about a fifth less light than rays (not mip, interpolation or the sky's lag; cause not found), so every deeper bounce falls short. `CacheOptions::bounce_hit_rays` (opt-in): clay two bounces 20.52% → 10.75% from Cycles' two (energy within 2%); the movers 5.53% → 5.07%, the foliage 4.68% → 4.53%; textured Sponza at two bounces with it 19.73% against Cycles' four. G1 **not run**: its rehearsal's movers settled 1.42× slower, the foliage moved 1.17× slower | 1 (0 spent) |
 
 ## 7. Benchmark protocol
 
