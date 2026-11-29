@@ -73,3 +73,45 @@ a 120 s cap.
 - `SC_SAVE_MARKS` (images and raw `.f32` at the cold marks),
   `SC_CHECK_TABLE`, `SC_FLOOR_OVERRUN`.
 - The requests trace under `CONTINUUM_TRACE_JOBS`.
+
+## Rehearsal: missed criterion 4 on the movers; G1 not run
+
+`m29_gate1_rehearsal.out` (Sponza, the room, the movers; 7.0 min):
+
+| Scene | Under 1% without a page (A / B) | Settled at | Frames | Against Cycles (A / B) |
+|---|---|---|---|---|
+| sponza | 25.85 / **1.30 s** | 53.83 / 47.52 s | 1.005×, 1.019× | 20.74% / 20.74% |
+| room | 0.10 / 0.07 s | 2.92 / 3.48 s (median of three) | 1.002×, 0.977× | 5.85% / 5.79% |
+| movers | 0.09 / 0.06 s | 2.84 / 2.59 s (median of three) | 1.007×, 0.975× | 5.07% / **5.53%** (bar +0.2) |
+
+Criteria 1–3 met; criterion 4 missed on the movers, so by the gate
+workflow this is more development, not a gate run.
+
+What the movers' 0.46 points are:
+- **Deterministic and converged.** B measures 5.53% twice, and 5.53%
+  with all 600 frames rendered; A measures 5.07%.
+- **Where:** B is darker than both A and Cycles in the room's upper half
+  (upper right: B 0.3633, A 0.3704, Cycles 0.3694 mean). Over the whole
+  frame B's mean is the closer to Cycles' (0.3124, A 0.3154, Cycles
+  0.3132).
+- **Not the series' rest.** With `bounce_rest` off on both sides they are
+  close, and B is the closer: the movers 28.19% / 27.80%, the room
+  29.25% / 28.84%. Making every sample store the rest of the series
+  (`bounce_tails`, tried and removed) moved nothing (5.55% → 5.54%).
+- **Most likely the bounces a page's samples hold.** With one fingerprint
+  per page, a pixel's request (two bounces wanted) and a hit's (one
+  bounce, then the estimated rest of the series) collided, and the hit's
+  often won. Pages the pixels see then held one bounce and the estimate.
+  With the split they hold the two explicit bounces the pixels ask for,
+  their second read from hits two mips coarser. The estimate happened to
+  sit closer to Cycles in the movers' upper room, and the explicit
+  bounces closer in the room.
+
+The decision is the user's (DESIGN §3.8):
+- **The trade:** the split is a fix for a real loss (Sponza's pixels
+  unshadowed for 20–30 s from cold, now 1.3 s), and costs the movers 0.46
+  points against Cycles.
+- **What can move it:** a gate whose quality bar is against Cycles
+  directly rather than against A's luck, or better second-bounce reads.
+- **Meanwhile:** `request_split` stays off by default, and `SC_SPLIT=1`
+  switches it on in the scorecard.

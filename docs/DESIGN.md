@@ -2105,7 +2105,7 @@ estimates, and gates fail often, so treat them as ranges.
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-11-28, twentieth session, v0.3.2 + M27).**
+**Start here (updated 2026-11-28, twentieth session, v0.3.2 + M28).**
 History lives in git and `docs/results/`; the plan below.
 - **Now:** phase 1 (strengthen the basics) in `docs/REVIEW.md`'s order,
   measured by the basics scorecard (`cargo run --release -p room3d --bin
@@ -2117,12 +2117,13 @@ History lives in git and `docs/results/`; the plan below.
     Fresnel (Sponza 23.94% → 20.73%; G1 failed on speed);
   - E2: time to accuracy (Sponza 226% from settled at 16 s from cold);
   - E8: literature (`e8-literature.md`).
-- **Next:** (1) E3, cones against rays (E1 is a first point: cones won on
-  fine texels), then E7, the paradigm sentence and README claims; (2) a
-  shadowed fallback from cold (E2: Sponza's no-page pixels show light
-  unshadowed); (3) E4, the error-first dial. E5 (BrainStem) attended
-  only. M27's remainder: the drape's lobe sees 1.48× against 1.6×, its
-  sky and bounce light 15% low (`m27-gate2.md`).
+- **Next:** (1) the user's call on M29: `request_split` fixes Sponza's
+  cold start (unshadowed curtains 20–30 s → under 1% of pixels without a
+  page at 1.3 s) but costs the movers 0.46 points against Cycles, which
+  the gate's bar forbids (`m29-development.md`); (2) E4, the error-first
+  dial; (3) the field under a sun alone: Cycles' view is 99% dark, ours
+  lit (`m28-gate1.md`). E5 (BrainStem) attended only. Done this session:
+  E1/M26, M27, E2, E3/M28, E7, E8.
 - **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
   changes alone and short first, read `gpuEvent-*.ips` after one. The
   user runs `dist/Continuum Viewer.app`: rebuild it after viewer changes
@@ -2917,6 +2918,7 @@ let frame = renderer.render(&camera); // frame.image, frame.certified_error
 | M26 area texels that sample the light (`docs/REVIEW.md` E1) | Soft shadows from large lights stay soft on small charts | E1 (development, `docs/results/e1-area-penumbrae.md`): area texels drew a large light's soft shadow as four hard ones on charts under 5 m (penumbra 34.60% from Cycles, cones 0.43%). G1 the texel's 64 rays spread over the light, weighted by form factor and pooled, the cone kept on flat texels where the rays agree with it (**passed**, 2026-11-28: E1's band 34.60% → 0.43%, the row within 0.007 of Cycles' share; the rise 0.52% as before; the scorecard within ±0.03 points; frames 0.990–1.026×; `docs/results/m26-gate1.md`) | 1 (1 spent) |
 | M27 Sponza's specular layer (Start here item 1) | Rough reflections that see where light comes from | Cycles' passes: our diffuse right, rough lobes given the cosine-weighted mean of their light (the drape's lobe saw 1.9× ours, the floor's half) and a Schlick albedo 10–20% low (`docs/results/m27-development.md`). G1 four canonical lobes per bounce sample (`lobe_light`), exact dielectric albedo (`dielectric_exact`) (**failed** on speed: Sponza 23.93% → 20.74% from Cycles, the rest within ±0.01 points; but Fox's settled frame 1.055× against 1.05× and the movers settling 1.37× against 1.25×; `docs/results/m27-gate1.md`). G2 the same made cheaper, settling the median of three starts (**passed**, 2026-11-28: Sponza 23.94% → 20.73%, the rest within ±0.01 points; frames 0.980–1.034×, settling up to 1.247× (the room, which shows no change); `docs/results/m27-gate2.md`) | 2 (2 spent) |
 | M28 the primitive audit (`docs/REVIEW.md` E3) | Where cones beat rays for direct light, at equal error | G1 cones against 16, 64 and 256 hardware rays a texel (`CacheOptions::direct_rays`), profiled cost per texel (2026-11-28: **cones** on E1's penumbra, 0.43% at 0.424 µs, rays 0.647 µs at that error; **neither** on the room, 1.58% against 64 rays' 1.42% at the same cost; the field **invalid**, Cycles' sun-only view 99% dark against ours lit; `docs/results/m28-gate1.md`) | 1 (1 spent) |
+| M29 Sponza from cold (E2) | Pixels' page requests no longer hidden by hits' | E2: Sponza 226% from settled at 16 s from cold. Diagnosed: requests deduplicated by one fingerprint per page, so a bounce or reflection ray's request hid the pixels' own, which waited as a hit's (one curtain, 12% of the frame, baked at frame 637; `docs/results/m29-development.md`). G1 `request_split` (**not run**: its rehearsal met cold start (Sponza under 1% without a page at 1.30 s against 25.85 s), settling and frames, but missed the quality bar on the movers, 5.07% → 5.53% against +0.2 points: pages the pixels see now hold the two explicit bounces they ask for, not one and the series' estimate) | 1 (0 spent) |
 
 ## 7. Benchmark protocol
 

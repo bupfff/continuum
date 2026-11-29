@@ -219,6 +219,14 @@ impl Case {
         {
             cache_options.bounce_tail = t;
         }
+        // Development: `SC_NO_REST=1` without `CacheOptions::bounce_rest`.
+        if std::env::var_os("SC_NO_REST").is_some() {
+            cache_options.bounce_rest = false;
+        }
+        // Development: `SC_SPLIT=1` for `CacheOptions::request_split`.
+        if std::env::var_os("SC_SPLIT").is_some() {
+            cache_options.request_split = true;
+        }
         // Development: `SC_FLOOR_OVERRUN` for `CacheOptions::floor_overrun`.
         if let Some(o) = std::env::var("SC_FLOOR_OVERRUN")
             .ok()
@@ -1106,7 +1114,8 @@ pub fn quality(case: &Case, out: &Path) -> std::io::Result<Quality> {
         r.render(camera, &view);
         r.wait();
         guard(frame, "quality");
-        if f > 32 && r.is_settled(32) {
+        // Development: `SC_FULL=1` renders all 600 frames.
+        if f > 32 && r.is_settled(32) && std::env::var_os("SC_FULL").is_none() {
             settled = Some(f - 32);
             break;
         }
