@@ -149,6 +149,14 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
   `InstancedScene::geometry_metallic_roughness` scales the factors by a
   texture (glTF's layout). glTF import brings the factors and the texture;
   a material with metallic 0, roughness 1 and no texture stays Lambertian.
+  Rough surfaces (from roughness 0.45, wholly from 0.8) reflect their sky
+  and bounce light weighted along the GGX lobe, not by the cosine
+  (`CacheOptions::lobe_light`). Each bounce sample keeps how much more or
+  less light four canonical rough lobes see, so a grazing lobe leaning
+  toward a sunlit wall or away from a roof's opening gets it. Dielectrics
+  reflect with their exact Fresnel (`dielectric_exact`). Both are on by
+  default since M27 gate 2: Sponza 23.94% → 20.73% from Cycles. Scenes
+  without metallic-roughness materials skip the lobes.
 - **Emission.** `InstancedScene::geometry_emission` adds each geometry's
   emitted radiance in the cache's shading, directly and in reflections.
   With bounce light on (`CacheOptions::indirect`; `emission_bounce`, on by

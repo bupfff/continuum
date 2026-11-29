@@ -268,7 +268,10 @@ rays (0.43% against 1.72%), at no extra cost since it ran anyway.*
   - area texels only where the texel is wider than its penumbra;
   - skip the cone when the area pass will overwrite it.
 
-**E2 — time to accuracy (a scorecard extension, not a gate).**
+**E2 — time to accuracy (a scorecard extension, not a gate).** *Marks
+added to the scorecard 2026-11-28 (`scorecard`'s "Time to accuracy"
+table: from cold and after the motion, against settled and against
+Cycles); FLIP not yet.*
 - *What:* for each scene, from cold and after the motion stops, the
   error against settled and against Cycles at 0.25, 1, 4 and 16 s of wall
   clock.
@@ -314,7 +317,10 @@ Cycles, so worst cases are tracked, not only typical ones.
 the paradigm sentence changes once.
 
 **E8 — literature check (network only; fits while a gate holds the
-machine).** §10's list. Outcome: §9 rewritten, with every novelty claim
+machine).** *Done 2026-11-28 (`docs/results/e8-literature.md`): Bala,
+Dorsey & Teller 1999 and Drettakis & Sillion 1997 are the closest to the
+ledger; Schwarz & Stamminger 2007 to mask cones; Lumen and Tatzgern et
+al. 2024 to the surface cache. DESIGN §9 and the README updated.* §10's list. Outcome: §9 rewritten, with every novelty claim
 in the README and DESIGN either kept with its closest prior art cited,
 or withdrawn.
 

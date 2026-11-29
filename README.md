@@ -471,10 +471,15 @@ Work proceeds in milestones of gates: M0 tested the core bets in 2D, M1 in
 (Carpenter's A-buffer, 1984), voxel cone tracing (Crassin et al. 2011),
 prefiltered occlusion for aggregate geometry (Lacewell et al. 2008), the
 render cache (Walter et al. 1999) and incremental global illumination
-(Drettakis & Sillion 1997). We believe combining exact cone coverage with
-caches that are recomputed only when an answer could have changed by a
-bounded amount is new, but a full literature check is still to come
-([DESIGN §9](docs/DESIGN.md)).
+(Drettakis & Sillion 1997), bounded-error radiance reuse with exact
+invalidation (Bala, Dorsey & Teller 1999), object-space shading caches for
+dynamic scenes (Tole et al. 2002), bitmask soft shadows (Schwarz &
+Stamminger 2007) and Lumen's surface cache (2022). Each part has a
+precedent. We have not found published the combination: real-time frames
+with no history, from a persistent surface cache kept identical to a full
+recompute under rigid motion and streaming, and bounded where it is not.
+That is a belief from a limited search, not a claim
+([literature check](docs/results/e8-literature.md), [DESIGN §9](docs/DESIGN.md)).
 
 ## License
 
