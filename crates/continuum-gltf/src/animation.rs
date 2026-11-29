@@ -220,11 +220,16 @@ impl Animations {
         let mut world: Vec<Option<DMat4>> = vec![None; self.nodes.len()];
         let (c, _) = crate::axes();
         let c3 = DMat3::from_mat4(c);
-        self.deformers
+        // Each deformer's morph weights and joint matrices first, in order
+        // (they share the nodes' world matrices); then its vertices, the
+        // deformers in parallel (BrainStem's 59 meshes took 1.5 ms one by
+        // one, 2026-11-29).
+        let inputs: Vec<(&[f32], Option<Vec<DMat4>>)> = self
+            .deformers
             .iter()
             .map(|d| {
                 let w = weights[d.node].as_deref().unwrap_or(&d.default_weights);
-                let skin: Option<Vec<DMat4>> = d.skin.map(|k| {
+                let skin = d.skin.map(|k| {
                     let s = &self.skins[k];
                     s.joints
                         .iter()
@@ -232,53 +237,75 @@ impl Animations {
                         .map(|(&j, ib)| world_of(j, &self.nodes, &local, &mut world) * *ib)
                         .collect()
                 });
-                let n = d.rest.len();
-                let mut tris = Vec::with_capacity(n / 3);
-                let mut normals = Vec::with_capacity(n / 3);
-                let corner = |k: usize| {
-                    let mut p = d.rest[k];
-                    let mut nr = d.normals.as_ref().map(|ns| ns[k]);
-                    for (t, (dp, dn)) in d.targets.iter().enumerate() {
-                        let wt = w.get(t).copied().unwrap_or(0.0) as f64;
-                        if wt != 0.0 {
-                            p += dp[k] * wt;
-                            if let (Some(nr), Some(dn)) = (nr.as_mut(), dn) {
-                                *nr += dn[k] * wt;
-                            }
+                (w, skin)
+            })
+            .collect();
+        let pose = |(d, (w, skin)): (&Deformer, &(&[f32], Option<Vec<DMat4>>))| {
+            let n = d.rest.len();
+            let mut tris = Vec::with_capacity(n / 3);
+            let mut normals = Vec::with_capacity(n / 3);
+            let corner = |k: usize| {
+                let mut p = d.rest[k];
+                let mut nr = d.normals.as_ref().map(|ns| ns[k]);
+                for (t, (dp, dn)) in d.targets.iter().enumerate() {
+                    let wt = w.get(t).copied().unwrap_or(0.0) as f64;
+                    if wt != 0.0 {
+                        p += dp[k] * wt;
+                        if let (Some(nr), Some(dn)) = (nr.as_mut(), dn) {
+                            *nr += dn[k] * wt;
                         }
                     }
-                    if let Some(joints) = &skin {
-                        let m = (0..4).fold(DMat4::ZERO, |acc, i| {
-                            let wt = d.weights[k][i] as f64;
-                            if wt == 0.0 {
-                                acc
-                            } else {
-                                acc + joints[d.joints[k][i] as usize] * wt
-                            }
-                        });
-                        p = m.transform_point3(p);
-                        nr = nr.map(|nr| m.transform_vector3(nr));
-                    }
-                    let to = |v: DVec3| (c3 * v).as_vec3();
-                    (
-                        to(p),
-                        nr.map(|nr| (to(nr) * d.signs[k] as f32).normalize_or_zero()),
-                    )
-                };
-                for t in 0..n / 3 {
-                    let v = [corner(3 * t), corner(3 * t + 1), corner(3 * t + 2)];
-                    let tri = [v[0].0, v[1].0, v[2].0];
-                    let face = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero();
-                    tris.push(tri);
-                    normals.push([0, 1, 2].map(|i| v[i].1.unwrap_or(face)));
                 }
-                Pose {
-                    geometry: d.geometry,
-                    triangles: tris,
-                    normals,
+                if let Some(joints) = skin {
+                    let m = (0..4).fold(DMat4::ZERO, |acc, i| {
+                        let wt = d.weights[k][i] as f64;
+                        if wt == 0.0 {
+                            acc
+                        } else {
+                            acc + joints[d.joints[k][i] as usize] * wt
+                        }
+                    });
+                    p = m.transform_point3(p);
+                    nr = nr.map(|nr| m.transform_vector3(nr));
                 }
-            })
-            .collect()
+                let to = |v: DVec3| (c3 * v).as_vec3();
+                (
+                    to(p),
+                    nr.map(|nr| (to(nr) * d.signs[k] as f32).normalize_or_zero()),
+                )
+            };
+            for t in 0..n / 3 {
+                let v = [corner(3 * t), corner(3 * t + 1), corner(3 * t + 2)];
+                let tri = [v[0].0, v[1].0, v[2].0];
+                let face = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero();
+                tris.push(tri);
+                normals.push([0, 1, 2].map(|i| v[i].1.unwrap_or(face)));
+            }
+            Pose {
+                geometry: d.geometry,
+                triangles: tris,
+                normals,
+            }
+        };
+        let jobs: Vec<_> = self.deformers.iter().zip(&inputs).collect();
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 8)
+            .min(jobs.len());
+        if threads <= 1 {
+            return jobs.into_iter().map(pose).collect();
+        }
+        let chunk = jobs.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .chunks(chunk)
+                .map(|part| scope.spawn(|| part.iter().map(|&j| pose(j)).collect::<Vec<Pose>>()))
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("skinning thread"))
+                .collect()
+        })
     }
 
     /// Each instance animation `animation` moves, with its rotation and
