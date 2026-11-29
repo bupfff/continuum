@@ -341,7 +341,9 @@ or withdrawn.
     accepted (`docs/results/m29-gate2.md`).
 - **E4 → M30:** built, opt-in; gate 1 not run (its rehearsal missed two
   bars; `docs/results/m30-development.md`).
-- **Left:** E5 (attended) and E6.
+- **E6:** the foliage row added to the scorecard (4.68% from Cycles,
+  11.97 s to settle, moving p99 48.75 ms; `basics-scorecard.md`).
+- **Left:** E5 (attended).
 
 Phase 1 ("strengthen the basics") stays the frame. These items slot into
 it:

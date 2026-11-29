@@ -2121,14 +2121,15 @@ History lives in git and `docs/results/`; the plan below.
   5.79%, the movers 5.53%, the helmet 4.45%, Fox 2.05%, BrainStem 3.28%.
   This session: M29 G2 passed (`request_split` on); M30, the error-first
   dial, opt-in, G1 not run; the scorecard field's sun moved in front of
-  the camera (it was sky-lit there); M31 (a sun by rays) parked.
+  the camera (it was sky-lit there); M31 (a sun by rays) parked; E6's
+  foliage row added to the scorecard (eight rows now).
 - **Next:** (1) E5, deforming objects (attended): their catch-up's final
   state depends on its schedule, exact mode settles BrainStem 9% from
   Cycles (`m30-development.md`), and its 16.7 ms bar sits below today's
   floor (posing 6.5 ms of CPU a moving frame, skinning 1.5, camera
   passes about 9). (2) Each page's bounce and sky samples' cost, which
-  holds the field's settling (`m31-development.md`). (3) E6, an
-  adversarial scorecard row.
+  holds the field's settling (`m31-development.md`). (3) The foliage
+  row's (E6) moving p99, 48.75 ms against a 13.43 ms median.
 - **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
   changes alone and short first, read `gpuEvent-*.ips` after one. The
   user runs `dist/Continuum Viewer.app`: rebuild it after viewer changes

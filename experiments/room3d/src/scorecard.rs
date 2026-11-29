@@ -62,6 +62,9 @@ pub enum Reference {
     /// M10 gate 25's reference: 12 bounces, 4,096 samples (with movers:
     /// the same, in a folder of its own).
     Room,
+    /// Instanced Cycles with the case's lights and sky: samples, bounces
+    /// (in a folder named after the case).
+    Instanced { samples: u32, bounces: u32 },
 }
 
 pub struct Case {
@@ -486,6 +489,51 @@ pub fn field_sun_case() -> Case {
     case.name = "field_sun";
     case.sky = None;
     case
+}
+
+/// E6 (`docs/REVIEW.md` §8), an adversarial row: the textured scene's
+/// foliage (three shrubs of alpha-cut leaf cards, a lattice of thin bars on
+/// a card) under one large light, a 3 m square 4 m up over the shrubs,
+/// facing down; no sky (so two bounces by default). Soft shadows of
+/// cut-out cards and of bars thinner than a texel.
+pub fn foliage_case() -> Case {
+    let t = crate::textured::Textured::new().with_foliage();
+    let panel = RectLight {
+        corner: Vec3::new(0.5, 9.0, 4.0),
+        edge_u: Vec3::new(3.0, 0.0, 0.0),
+        edge_v: Vec3::new(0.0, -3.0, 0.0),
+        one_sided: true,
+    };
+    Case {
+        name: "foliage",
+        scene: t.scene,
+        origin: t.origin,
+        lights: vec![Light::rect(panel, Vec3::splat(5.0))],
+        sky: None,
+        camera: t.camera,
+        motion: Motion::Walk(2.0, 20.0),
+        animation: None,
+        deforming: Vec::new(),
+        movers: Vec::new(),
+        bounces: None,
+        bounce_rest: None,
+        bounce_rays: None,
+        hit_rays: None,
+        one_level: None,
+        area: None,
+        area_texels: None,
+        area_spread: None,
+        lobe: None,
+        request_split: None,
+        error_target: None,
+        direct_rays: None,
+        bounce_light: None,
+        far_rays: None,
+        reference: Reference::Instanced {
+            samples: 2048,
+            bounces: 8,
+        },
+    }
 }
 
 /// The showcase's static surfaces (M10 gate 25's room), or with its two
@@ -979,6 +1027,19 @@ pub fn posed(case: &Case) -> InstancedScene {
 pub fn reference(case: &Case, out: &Path) -> std::io::Result<Vec<[f32; 3]>> {
     let camera = case.camera_at(1.0);
     match &case.reference {
+        Reference::Instanced { samples, bounces } => Ok(render_instanced_lights(
+            &posed(case),
+            case.origin,
+            &case.lights,
+            case.sky.unwrap_or(Vec3::ZERO),
+            camera,
+            (QW, QH),
+            *samples,
+            *bounces,
+            1,
+            &out.join(format!("cycles_{}", case.name)),
+        )?
+        .pixels),
         Reference::Room => Ok(render_instanced_lights(
             &posed(case),
             case.origin,
@@ -1261,6 +1322,8 @@ pub fn cases(assets: &Path) -> Vec<(&'static str, Build)> {
             "brainstem",
             Box::new(move || gltf_case("brainstem", brain.clone(), None, Motion::Animate, 1024)),
         ),
+        // E6: the adversarial row.
+        ("foliage", Box::new(foliage_case)),
     ]
 }
 

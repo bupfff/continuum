@@ -472,3 +472,29 @@ The field under its sun alone (`pair_dev`, `SC_ONLY=field_sun`, two bounces
 by default): **3.99%** from Cycles (means 0.0384 / 0.0389), settled at
 25–28 s. That is M28 gate 1's invalid row made valid: its rays-against-
 cones comparison on a sun can now be run.
+
+## E6: an adversarial row, foliage under a large light (2026-11-29)
+
+`docs/REVIEW.md` §8, E6 (no gate). `scorecard::foliage_case`, the eighth
+row (`foliage`): the textured scene's foliage (alpha-cut leaf cards, a
+lattice of bars thinner than a texel on a card, boulders, a brick block)
+under one 3 m square panel 4 m up, facing down, no sky (two bounces by
+default); a 2 m walk. Cycles: instanced, 2,048 samples, 8 bounces
+(`Reference::Instanced`). Defaults as of M29 gate 2
+(`experiments/room3d/out/scorecard_foliage.out`):
+
+| Under 1% / settled | Settled frame | Motion frame (median, p99) | Stop vs settled | Settles again | Against Cycles | Pixels off > 10% | Mean, ours / Cycles |
+|---|---|---|---|---|---|---|---|
+| 0.09 s / 11.97 s | 5.16 ms | 13.43, **48.75 ms** | 0.19% | 0.19 s | 4.68% | 3.22% | 0.0372 / 0.0373 |
+
+Time to accuracy from cold, against settled: 15.0% / 11.3% / 10.9% /
+0.0% at 0.25 / 1 / 4 / 16 s.
+
+Reading:
+- **Accurate:** 4.68% from Cycles, the means equal. The differences are
+  the brick block and lattice slightly darker and thin lines at texture
+  and leaf edges (`out/scorecard/foliage.diff.png`).
+- **Slow to settle from cold:** 11% from settled for the first 4 s, though
+  the room behind it settles in 2–3 s.
+- **The worst moving frames:** p99 48.75 ms against a 13.43 ms median,
+  the scorecard's largest ratio. Not yet traced.
