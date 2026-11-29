@@ -530,3 +530,29 @@ Where the time goes in a moving frame (profiled, passes named since
   - anti-aliasing about 13 ms: `hw_vc_aa_shade` 4.23, `hw_aa` 2.74,
     `hw_aa_retrace` 2.55, `hw_aa_again` 1.71, the rest about 2.
 - **Its bake, about 6–16 ms:** cones 2–9 ms, bounce 2.6–4.4, sky 1.2–2.3.
+
+## Clay Sponza against Cycles' four bounces: light lost every bounce (2026-11-29)
+
+`SC_CLAY=1` (new): the scorecard's Sponza in clay here and in Cycles
+(every surface Lambertian at albedo 0.5, alpha kept; Cycles at its usual
+four bounces). Quality runs (fixed budget), means ours / Cycles:
+
+| Bounces here | Against Cycles | Mean |
+|---|---|---|
+| 1 and the rest estimated (the default) | 33.98% | 0.0107 / 0.0154 |
+| 2 | 25.29% | 0.0122 |
+| 3 | 27.54% | 0.0118 |
+| 4 (did not settle in the quality run's frames) | 27.36% | 0.0119 |
+
+Textured, the default is 20.73% (means 0.0014 / 0.0015), and two bounces
+make it worse (22.30%; settling 51 → 76 s).
+
+- **In clay, ours stays 20–30% dark.** More bounces do not converge on
+  Cycles: three and four give less light than two. Some transport loses
+  energy at every bounce, or the deeper levels never complete.
+  Textured, the lower albedos hide most of it.
+- **Not back faces:** lighting bounce hits' back faces (two-sided) changed
+  nothing (33.85%).
+- **Next:** split the bounce light against Cycles' passes (`GD_PASSES`)
+  bounce by bounce, in clay, with one bounce on both sides first (earlier,
+  10.07% at an 8-pixel blur, `basics-scorecard.md` above).

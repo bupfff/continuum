@@ -2128,12 +2128,12 @@ History lives in git and `docs/results/`; the plan below.
   - E5 → M33, deforming objects' shadows by rays: opt-in
     (`lag_rays`), G1 not run (BrainStem's moving median 0.82–0.85×
     against 0.75×; its p99 0.39×, its stop error 12% → 4%).
-- **Next:** (1) M33's levers (`m33-development.md`): each page's sky and
-  bounce samples, the camera passes with movers; then a gate on
-  `lag_rays` on by default. (2) Each page's bounce and sky samples' cost, which
-  holds the field's settling (`m31-development.md`), the same lever as
-  (1). (3) M32's levers (`m32-development.md`): the foliage's moving
-  spikes, and a budget that knows a texel's cost.
+- **Next:** (1) Clay Sponza is 20–30% darker than Cycles' four bounces,
+  and more explicit bounces do not converge (`basics-scorecard.md`, last
+  section): find where bounce light is lost. (2) Each page's bounce and
+  sky samples' cost: what holds the field's settling and BrainStem's
+  moving frames under `lag_rays` (`m31-`, `m33-development.md`). (3)
+  Sponza's anti-aliasing (about 13 ms of its 25 ms of camera passes).
 - **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
   changes alone and short first, read `gpuEvent-*.ips` after one. The
   user runs `dist/Continuum Viewer.app`: rebuild it after viewer changes

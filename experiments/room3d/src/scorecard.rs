@@ -341,6 +341,28 @@ pub fn gltf_case(
     let radius = ((hi - lo).length() * 0.5).max(1e-3);
     let animated = matches!(motion, Motion::Animate);
     let mut scene = imported.scene;
+    // Development: `SC_CLAY=1`, every surface Lambertian with albedo 0.5,
+    // without its textures' colours, normal maps or emission (alpha kept),
+    // here and in Cycles (as `gltf_dev`'s `GD_CLAY`).
+    if std::env::var_os("SC_CLAY").is_some() {
+        for tex in &mut scene.textures {
+            for px in tex.rgba.chunks_mut(4) {
+                px[..3].fill(255);
+            }
+        }
+        scene.geometry_materials.clear();
+        scene.geometry_normal_maps.clear();
+        scene.geometry_metallic_roughness.clear();
+        scene.geometry_emission.clear();
+        scene.geometry_emissive_textures.clear();
+        scene.geometry_specular.clear();
+        scene.geometry_clearcoat.clear();
+        scene.geometry_sheen.clear();
+        scene.geometry_transmission.clear();
+        for i in &mut scene.instances {
+            i.albedo = Vec3::splat(0.5);
+        }
+    }
     let mut ground = None;
     let (toward, irradiance) = if animated {
         // The viewer's ground: 20 radii across, just below the scene.
@@ -1136,6 +1158,9 @@ pub fn reference(case: &Case, out: &Path) -> std::io::Result<Vec<[f32; 3]>> {
             );
             if let Some(t) = case.stop_time() {
                 write!(job, ", \"time\": {t}").unwrap();
+            }
+            if std::env::var_os("SC_CLAY").is_some() {
+                job.push_str(", \"clay\": true");
             }
             if let Some((z, half)) = ground {
                 write!(
