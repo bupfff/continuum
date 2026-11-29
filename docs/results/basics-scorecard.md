@@ -441,3 +441,34 @@ table (`docs/results/e2-time-to-accuracy.md`).
 
 Sponza 23.90% → 20.72% from Cycles, the rest as before. Sponza's warm-up
 (50.01 s here) moves 41–50 s between runs (`e2-time-to-accuracy.md`).
+
+## The field's sun was behind the camera (2026-11-28)
+
+The scorecard's field placed its sun 1 km from the field's center
+(`Field::with_sun_at`, kept within 1 km for Cycles). The camera stands 1.4
+km from that center, so its surroundings were behind the one-sided panel:
+near the camera both renderers lit the field with the sky alone. M28 gate
+1's sun-only view (Cycles' mean 0.00029) showed it, and ours was as dark
+(`out/scorecard/field_sun.png`). The field's 1.24% from Cycles, and its
+settling times, measured a sky-lit view.
+
+Now the sun stands 1 km from the eye, in the same direction and 0.5°
+across from there (`Field::with_sun_near_eye`); the sky's radiance is
+derived from it as before. The viewer's field (its sun 3 km out, the
+camera in front of it) never had the problem. Defaults as of M29 gate 2
+(`experiments/room3d/out/scorecard_field_sun_fix.out`, field row only):
+
+| Field | Under 1% / settled | Settled frame | Motion frame | Stop vs settled | Settles again | Against Cycles | Mean, ours / Cycles |
+|---|---|---|---|---|---|---|---|
+| sun behind the camera (before) | 0.19 s / 17.88 s | 6.61 ms | 10.96 ms | 4.49% | 4.73 s | 1.24% | 0.0300 / 0.0301 |
+| sun in front | 0.27 s / 32.51 s | 6.79 ms | 10.47 ms | 9.88% | 13.36 s | **2.59%** | 0.0681 / 0.0687 |
+
+Time to accuracy (clamped, against settled): from cold 31.8% / 31.8% /
+9.1% / 7.9% at 0.25 / 1 / 4 / 16 s; after the motion 9.9% at the stop,
+9.3% / 6.4% / 4.4% at 0.25 / 1 / 4 s; against Cycles 10.5% at the stop,
+3.9% settled.
+
+The field under its sun alone (`pair_dev`, `SC_ONLY=field_sun`, two bounces
+by default): **3.99%** from Cycles (means 0.0384 / 0.0389), settled at
+25–28 s. That is M28 gate 1's invalid row made valid: its rays-against-
+cones comparison on a sun can now be run.

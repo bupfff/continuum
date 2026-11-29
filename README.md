@@ -168,7 +168,7 @@ Cycles, after every change that may move them
 ([`docs/results/basics-scorecard.md`](docs/results/basics-scorecard.md)):
 
 <p align="center">
-  <img alt="Bar chart: error from Cycles for seven scenes at the start of phase 1 and now: Sponza 30.43% to 20.74%, closed room 46.55% to 5.79%, room with movers 44.46% to 5.53%, boulder field 1.68% to 1.23%, DamagedHelmet 4.46% to 4.45%, Fox 8.73% to 2.05%, BrainStem 9.47% to 3.28%" src="docs/images/how/scorecard.svg" width="860">
+  <img alt="Bar chart: error from Cycles for seven scenes at the start of phase 1 and now: Sponza 30.43% to 20.74%, closed room 46.55% to 5.79%, room with movers 44.46% to 5.53%, boulder field 1.68% (lit by its sky alone near the camera) to 2.59% (its sun now in front), DamagedHelmet 4.46% to 4.45%, Fox 8.73% to 2.05%, BrainStem 9.47% to 3.28%" src="docs/images/how/scorecard.svg" width="860">
 </p>
 
 The comparisons below are Continuum's cached lighting, settled, against
@@ -202,7 +202,7 @@ Selected numbers (1280×720, Apple M4, release builds):
 | Three colored lights over the field | 1.22% from Cycles; flights 14–15 ms | M5 G6 |
 | Point and spot lights | 1.35% from Cycles | M5 G8 |
 | A closed room's bounce light, by default | 5.84% from Cycles' fully bounced image (46.55% with one bounce) | M22 G8, M25 G1 |
-| The million-boulder field with bounce light settling | 10 s (never within a minute before), 1.24% from Cycles | M23 G3 |
+| The million-boulder field with bounce light settling | 10 s (never within a minute before), 1.24% from Cycles; both measured with its sun behind the camera, which its real sun makes 32.5 s and 2.59% ([2026-11-28](docs/results/basics-scorecard.md)) | M23 G3 |
 | Moving objects among a million | 1.06–1.09× a still frame, never stale | M9 G1 |
 | A sun moving at real speed over the million | 0.98–1.02× a still sun, every shown result within a certified bound | M9 G6 |
 | The boulder field from 40 m up | 11.67% from Cycles with bounce light; 10.41% without (13.83% before coarse texels averaged their area) | M22 G10, M25 G1 |

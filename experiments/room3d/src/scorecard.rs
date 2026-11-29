@@ -433,7 +433,9 @@ pub fn field_from_above(up: f32, down: f32, direct: bool) -> Case {
 }
 
 pub fn field_case() -> Case {
-    let field = Field::new(1_000_000, DVec3::ZERO).with_sun_at(1000.0);
+    // The sun 1 km from the eye (in front of the camera's surroundings;
+    // from the field's center, as before 2026-11-28, they were behind it).
+    let field = Field::new(1_000_000, DVec3::ZERO).with_sun_near_eye(1000.0);
     let origin = field.origin_near_camera();
     let (camera, light) = field.relative(origin);
     Case {

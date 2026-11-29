@@ -24,6 +24,9 @@ pub struct Field {
     pub sun_center: DVec3,
     pub sun_u: Vec3,
     pub sun_v: Vec3,
+    /// Where the sun's direction and size are measured from: the field's
+    /// center, or the eye (`with_sun_near_eye`).
+    pub sun_from: DVec3,
     pub radiance: f32,
 }
 
@@ -134,6 +137,7 @@ impl Field {
             sun_center: offset + toward_sun * distance,
             sun_u: a * size,
             sun_v: b * size,
+            sun_from: offset,
             radiance: 15000.0,
         }
     }
@@ -151,11 +155,28 @@ impl Field {
         self
     }
 
+    /// The sun moved to `distance` from the eye, in the same direction and
+    /// 0.5° across from there. `with_sun_at` measures from the field's
+    /// center, 1.4 km from the camera, which at 1 km leaves the camera's
+    /// surroundings behind the one-sided sun: the basics scorecard's field
+    /// was lit only by its sky near the camera until 2026-11-28 (M28 gate
+    /// 1's sun-only view was 99% dark in Cycles and here alike).
+    pub fn with_sun_near_eye(mut self, distance: f64) -> Field {
+        let center = self.scene.instances[0].position;
+        let toward = (self.sun_center - center).normalize();
+        let old = (self.sun_center - center).length();
+        self.sun_center = self.eye + toward * distance;
+        self.sun_u *= (distance / old) as f32;
+        self.sun_v *= (distance / old) as f32;
+        self.sun_from = self.eye;
+        self
+    }
+
     /// Uniform sky radiance (linear RGB, blue-white) whose unoccluded
     /// irradiance on the ground is a quarter of the sun's, as in
     /// `room3d::outdoor`.
     pub fn sky(&self) -> Vec3 {
-        let center = self.scene.instances[0].position;
+        let center = self.sun_from;
         let distance = (self.sun_center - center).length() as f32;
         let toward = ((self.sun_center - center) / distance as f64).as_vec3();
         let solid_angle = self.sun_u.length() * self.sun_v.length() / (distance * distance);

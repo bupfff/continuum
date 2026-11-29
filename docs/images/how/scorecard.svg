@@ -34,11 +34,11 @@
 <rect x="300" y="210" width="55.3" height="12" rx="3" fill="#ffc15e"/>
 <text x="361.3" y="221" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">5.53%</text>
 <text x="30" y="256" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#f2eee6" text-anchor="start">Boulder field</text>
-<text x="30" y="274" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">a million boulders, sun and sky</text>
+<text x="30" y="274" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">sun moved in front of the camera (was sky-lit)</text>
 <rect x="300" y="244" width="16.8" height="12" rx="3" fill="#5b6577"/>
 <text x="322.8" y="255" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">1.68%</text>
-<rect x="300" y="260" width="12.3" height="12" rx="3" fill="#ffc15e"/>
-<text x="318.3" y="271" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">1.23%</text>
+<rect x="300" y="260" width="25.9" height="12" rx="3" fill="#ffc15e"/>
+<text x="331.9" y="271" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f2eee6" text-anchor="start">2.59%</text>
 <text x="30" y="306" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#f2eee6" text-anchor="start">DamagedHelmet</text>
 <text x="30" y="324" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#a9aeb8" text-anchor="start">metal, normal maps, emission</text>
 <rect x="300" y="294" width="44.6" height="12" rx="3" fill="#5b6577"/>

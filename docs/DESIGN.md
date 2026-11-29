@@ -2117,7 +2117,7 @@ estimates, and gates fail often, so treat them as ranges.
 History lives in git and `docs/results/`; the plan below.
 - **Now:** phase 1 (strengthen the basics) in `docs/REVIEW.md`'s order,
   measured by the basics scorecard (`cargo run --release -p room3d --bin
-  scorecard`). From Cycles: Sponza 20.74%, the field 1.23%, the room
+  scorecard`). From Cycles: Sponza 20.74%, the field 2.59%, the room
   5.79%, the movers 5.53%, the helmet 4.45%, Fox 2.05%, BrainStem 3.28%.
   This session:
   - M29 G2 passed with the bar the user accepted: `request_split` on by
@@ -2125,11 +2125,15 @@ History lives in git and `docs/results/`; the plan below.
   - E4 → M30, the error-first dial: built, opt-in, G1 not run (views
     settle 1.8–5.4× sooner, but BrainStem's settled image shifts and
     Sponza misses 2 s by far; `m30-development.md`).
-- **Next:** (1) the field under a sun alone: Cycles' view is 99% dark,
-  ours lit (`m28-gate1.md`); (2) E5, deforming objects (attended): their
-  catch-up's final state depends on its schedule, and exact mode settles
-  BrainStem 9% from Cycles (`m30-development.md`, findings 3 and 8);
-  (3) E6, an adversarial scorecard row.
+  - The scorecard's field had its sun behind the camera (lit by its sky
+    alone there, 1.24%); with the sun in front it is 2.59% from Cycles
+    and settles in 32.5 s, again after its walk in 13.4 s
+    (`basics-scorecard.md`, last section).
+- **Next:** (1) E5, deforming objects (attended): their catch-up's final
+  state depends on its schedule, and exact mode settles BrainStem 9% from
+  Cycles (`m30-development.md`, findings 3 and 8); (2) the field's
+  settling under its real sun (13.4 s after a 10 m walk); (3) E6, an
+  adversarial scorecard row.
 - **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
   changes alone and short first, read `gpuEvent-*.ips` after one. The
   user runs `dist/Continuum Viewer.app`: rebuild it after viewer changes

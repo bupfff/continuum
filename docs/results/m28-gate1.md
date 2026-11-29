@@ -88,3 +88,11 @@ boulder fields):
 - The field under a sun alone: find why Cycles' image is dark, then run
   the audit there again (a new gate).
 - Rays below 64 a texel sharing workgroups, if the room's tie matters.
+
+## Later (2026-11-28)
+
+The field's dark reference was the scene, not Cycles: its sun stood 1 km
+from the field's center, with the camera's surroundings behind the
+one-sided panel (ours was as dark). Fixed in the scorecard
+(`Field::with_sun_near_eye`; `basics-scorecard.md`, last section): the
+field under its sun alone is now 3.99% from Cycles.

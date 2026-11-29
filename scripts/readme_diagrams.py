@@ -317,7 +317,7 @@ def scorecard():
         ("Sponza", "3 million triangles, sun and sky", 30.43, 20.74),
         ("Closed room", "one skylight panel, light bouncing", 46.55, 5.79),
         ("Room with movers", "a ball and a cube moving", 44.46, 5.53),
-        ("Boulder field", "a million boulders, sun and sky", 1.68, 1.23),
+        ("Boulder field", "sun moved in front of the camera (was sky-lit)", 1.68, 2.59),
         ("DamagedHelmet", "metal, normal maps, emission", 4.46, 4.45),
         ("Fox", "a skinned character", 8.73, 2.05),
         ("BrainStem", "59 skinned meshes", 9.47, 3.28),
