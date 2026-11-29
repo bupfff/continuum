@@ -340,6 +340,28 @@ pub struct CacheOptions {
     /// 0.39×, its image at a stop 12% → 4% from settled; off by default (its
     /// gate's bar on the moving median was not met).
     pub lag_rays: bool,
+    /// Bounce light from world-space cells (M35, DESIGN §3.4b): cells in a
+    /// hash grid (level from the camera distance, coordinates, the normal's
+    /// bucket), made where pixels ask for them, each gathering the
+    /// hemicube's bins from its point (direct light and sky at the hits by
+    /// rays, the hits' own bounce light from coarser cells there), again
+    /// while short of `cell_bounces`. Shading reads the eight cells around
+    /// a point; the pages' bounce samples are off. Lambertian, static
+    /// scenes, hardware rays. Experimental; off by default.
+    pub bounce_cells: bool,
+    /// Cells' size against their distance from the camera (radians).
+    pub cell_angle: f32,
+    /// The finest cells' size (0: eight base texels).
+    pub cell_base: f32,
+    /// The bounces cells gather to.
+    pub cell_bounces: u32,
+    /// Cells gathered a frame at most. They take what the frame's bake
+    /// budget leaves after its pages, `CELL_COST` units each, and at
+    /// least 64.
+    pub cell_budget: u32,
+    /// Slots in the cells' table (a power of two; 136 bytes each with the
+    /// queue).
+    pub cell_slots: u32,
     /// Capped cones handed to rays (M32): with the area pass (hardware
     /// rays, no movers), a static rect light's cone stops after 512 nodes
     /// and triangles (4,096 otherwise), and a texel whose cone stopped
@@ -624,6 +646,12 @@ impl Default for CacheOptions {
             request_split: true,
             bounce_hit_rays: false,
             lag_rays: false,
+            bounce_cells: false,
+            cell_angle: 0.03,
+            cell_base: 0.0,
+            cell_bounces: 6,
+            cell_budget: 4096,
+            cell_slots: 1 << 18,
             capped_rays: false,
             far_rays: false,
             last_rays: false,
@@ -778,6 +806,23 @@ pub struct CacheStats {
     /// The dial's push as the frame was planned (0: the caller's frame
     /// target and budgets; 1: `error_frame_ms` and the raised cap).
     pub dial: f32,
+    /// World-space bounce cells (M35): cells made in the frame.
+    pub cells_made: u32,
+    /// Cells gathered in the frame.
+    pub cells_gathered: u32,
+    /// Of those, gathers some of whose hits had no cell yet.
+    pub cells_missed: u32,
+    /// Cells queued for a gather after the frame.
+    pub cells_queued: u32,
+    /// Cells made so far.
+    pub cells: u32,
+    /// Cells planned to gather in the frame.
+    pub cells_planned: u32,
+    /// Diagnostics (M35 development): hits without a cell's light, so far,
+    /// by why their own cell did not serve (absent, not gathered, normal,
+    /// plane, else).
+    #[doc(hidden)]
+    pub cells_debug: [u32; 5],
     /// Movers under a sky (M9 gate 3): slots listed for a sky re-bake.
     pub sky_listed: u32,
     /// Pages read in the frame before that movers' sky charges touched.
@@ -833,6 +878,11 @@ struct VcParams {
     /// Bounce light: the sky's mean radiance (RGB), then
     /// `CacheOptions::bounce_tail`.
     bounce: [f32; 4],
+    /// World-space bounce cells (M35): slots, queue length, `cell_angle`
+    /// (bits), the base size (bits).
+    cells: [u32; 4],
+    /// Target bounces, cells gathered a frame at most, 1 if on, 0.
+    cells2: [u32; 4],
 }
 
 /// Per-chart tables shared by every object with a geometry: the chart's size
@@ -1318,6 +1368,29 @@ struct Readback {
     pending: Option<(u32, wgpu::SubmissionIndex)>,
 }
 
+/// World-space bounce cells (M35): the header's words past the queue (head,
+/// tail, cells made, cells gathered, the gather's start and count, misses),
+/// and a slot's bytes.
+const CELL_HEADER: u32 = 16;
+const CELL_BYTES: u64 = 128;
+/// The header's bytes read back each frame.
+const CELL_STATS_BYTES: u64 = 64;
+/// A cell's gather in bake units (sun texels' worth): about a bounce
+/// sample's (`indirect_sample_cost`), its hits' cells read too.
+const CELL_COST: u32 = 12;
+/// Cells gathered a frame at least, while any may wait.
+const CELL_FLOOR: u32 = 64;
+
+fn cell_slots(options: &CacheOptions) -> u32 {
+    options.cell_slots.max(1024).next_power_of_two()
+}
+
+/// A cell is queued at most once at a time (when made, and again only by
+/// its own gather): a slot's worth never overflows.
+fn cell_queue(options: &CacheOptions) -> u32 {
+    cell_slots(options)
+}
+
 /// The shading and bake counters' size: four shading counters, then twelve
 /// work counters (with `KernelOptions::count_work`).
 const STATS_BYTES: u64 = 64;
@@ -1518,6 +1591,12 @@ pub(crate) struct VirtualCache {
     /// The frame and submission whose slot use `used_readback` holds.
     used_pending: Option<(u32, wgpu::SubmissionIndex)>,
     used_requested: bool,
+    /// The cells' counters last read back (made, gathered, missed).
+    cells_seen: [u32; 3],
+    /// Cells planned to gather in the frame (M35).
+    cells_now: u32,
+    /// Cells waiting as last read back: queued, and made in that frame.
+    cells_waiting: u32,
     /// The current bake budget (cones per frame).
     budget: f32,
     /// The cap on the bake budget kept by the frame period (M14 gate 9).
@@ -1554,6 +1633,33 @@ pub(crate) struct VirtualCache {
 }
 
 impl VirtualCache {
+    fn cell_slots(&self) -> u32 {
+        cell_slots(&self.options)
+    }
+
+    fn cell_queue(&self) -> u32 {
+        cell_queue(&self.options)
+    }
+
+    /// Cells gathered a frame at most (M35).
+    pub(crate) fn cell_budget(&self) -> u32 {
+        self.options.cell_budget.clamp(1, self.cell_queue())
+    }
+
+    /// Cells planned to gather in the frame (M35).
+    pub(crate) fn cells_now(&self) -> u32 {
+        self.cells_now
+    }
+
+    /// The finest cells' size: `cell_base`, else eight base texels.
+    fn cell_base(&self) -> f32 {
+        if self.options.cell_base > 0.0 {
+            self.options.cell_base
+        } else {
+            8.0 / self.inv_base
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         device: &wgpu::Device,
@@ -1881,6 +1987,32 @@ impl VirtualCache {
                 118,
                 empty("lag regions", 16 * 32, wgpu::BufferUsages::COPY_DST),
             ),
+            // World-space bounce cells (M35): keys, the queue and the
+            // header; each slot's data.
+            (
+                119,
+                empty(
+                    "cell keys",
+                    if options.bounce_cells {
+                        (cell_slots(&options) + cell_queue(&options) + CELL_HEADER) as u64 * 4
+                    } else {
+                        64
+                    },
+                    wgpu::BufferUsages::COPY_SRC,
+                ),
+            ),
+            (
+                120,
+                empty(
+                    "cells",
+                    if options.bounce_cells {
+                        cell_slots(&options) as u64 * CELL_BYTES
+                    } else {
+                        128
+                    },
+                    wgpu::BufferUsages::empty(),
+                ),
+            ),
             // Texels for rays to wide lights (M5 gate 15): a count, then
             // job indices.
             (
@@ -2083,6 +2215,9 @@ impl VirtualCache {
             used_readback,
             used_pending: None,
             used_requested: false,
+            cells_seen: [0; 3],
+            cells_now: 0,
+            cells_waiting: 0,
             budget: if options.frame_target_ms > 0.0 {
                 START_BUDGET.min(options.bake_budget as f32)
             } else {
@@ -2213,7 +2348,8 @@ impl VirtualCache {
                         + INCOMPLETE_CAP as u64 * 4
                         + SKY_LIST_CAP as u64 * 4
                         + MISSING_CAP as u64 * 8
-                        + self.probes() as u64 * PROBE_BYTES,
+                        + self.probes() as u64 * PROBE_BYTES
+                        + CELL_STATS_BYTES,
                     usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
@@ -2304,6 +2440,9 @@ impl VirtualCache {
                     && s.rebaked_pages == 0
                     && s.sky_rebaked == 0
                     && s.indirect_samples == 0
+                    && s.cells_made == 0
+                    && s.cells_gathered == 0
+                    && s.cells_queued == 0
             })
             && self.log[latest..]
                 .iter()
@@ -2340,6 +2479,12 @@ impl VirtualCache {
             + MOVER_STATS_BYTES
             + (INVALID_CAP + INCOMPLETE_CAP + SKY_LIST_CAP) as u64 * 4
             + MISSING_CAP as u64 * 8
+    }
+
+    /// Where the cells' counters start in a readback buffer of `tiles`
+    /// request tiles.
+    fn cells_at(&self, tiles: u64) -> u64 {
+        Self::probes_at(tiles) + self.probes() as u64 * PROBE_BYTES
     }
 
     pub(crate) fn buffer(&self, binding: u32) -> &wgpu::Buffer {
@@ -2617,7 +2762,8 @@ impl VirtualCache {
             // gate 3).
             // z: probe pixels (M4 gate 13).
             extra: [
-                (self.options.indirect && self.options.emission_bounce) as u32
+                ((self.options.indirect || self.options.bounce_cells)
+                    && self.options.emission_bounce) as u32
                     | (self.options.direct_rays / 16).min(255) << 8
                     | (self.options.request_split as u32) << 16
                     | (self.options.capped_rays as u32) << 17
@@ -2638,6 +2784,18 @@ impl VirtualCache {
             fog: self.options.fog.map_or([0.0; 4], |f| {
                 [f.density.max(0.0), f.height_falloff.max(0.0), f.top, 1.0]
             }),
+            cells: [
+                self.cell_slots(),
+                self.cell_queue(),
+                self.options.cell_angle.max(1e-4).to_bits(),
+                self.cell_base().to_bits(),
+            ],
+            cells2: [
+                self.options.cell_bounces.clamp(1, 15),
+                self.cells_now,
+                self.options.bounce_cells as u32,
+                0,
+            ],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         for e in &self.bake_list {
@@ -2657,6 +2815,7 @@ impl VirtualCache {
             budget: self.budget as u32,
             budget_cap: self.cap as u32,
             spent: self.spent,
+            cells_planned: self.cells_now,
             spent_by_mip: self.spent_by_mip,
             timed: self.timer.is_some(),
             evicting: std::mem::take(&mut self.evicting),
@@ -3248,6 +3407,15 @@ impl VirtualCache {
                 self.probes_now() as u64 * PROBE_BYTES,
             );
         }
+        if self.options.bounce_cells {
+            encoder.copy_buffer_to_buffer(
+                self.buffer(119),
+                (self.cell_slots() + self.cell_queue()) as u64 * 4,
+                &r.buffer,
+                self.cells_at(r.tiles as u64),
+                CELL_STATS_BYTES,
+            );
+        }
         self.used_requested = self.frame.is_multiple_of(32) && self.used_pending.is_none();
         if self.used_requested {
             encoder.copy_buffer_to_buffer(self.buffer(40), 0, &self.used_readback, 0, None);
@@ -3449,6 +3617,18 @@ impl VirtualCache {
         }
         self.evicting += evicting.elapsed();
         self.plan(device, requests);
+        // World-space bounce cells (M35): what the budget leaves after the
+        // pages, at least `CELL_FLOOR` (cells made since the counters were
+        // read back are not counted yet).
+        self.cells_now = 0;
+        if self.options.bounce_cells {
+            let left = (self.budget as u32).saturating_sub(self.spent) / CELL_COST;
+            self.cells_now = left
+                .max(CELL_FLOOR)
+                .min(self.cells_waiting + CELL_FLOOR)
+                .min(self.cell_budget());
+            self.spent += self.cells_now * CELL_COST;
+        }
         // `collect` adds its wait to `waiting`.
         self.planning += start.elapsed().saturating_sub(self.waiting);
         // Bounce samples' wants last: the slots serve direct light first.
@@ -3589,7 +3769,7 @@ impl VirtualCache {
                 let t = b.wrapping_sub(a) as f64 * timer.period as f64 * 1e-6;
                 (a != 0 && b > a && t < 1000.0).then_some(t as f32)
             };
-            let baked = record.pages_baked > 0 || moved;
+            let baked = record.pages_baked > 0 || record.cells_planned > 0 || moved;
             let bake = if baked {
                 ms(stamps[0], stamps[1])
             } else {
@@ -3604,6 +3784,21 @@ impl VirtualCache {
                 self.model_frame = frame;
             }
         }
+        if self.options.bounce_cells {
+            let at = (self.cells_at(tiles as u64) / 4) as usize;
+            let h = &words[at..at + CELL_STATS_BYTES as usize / 4];
+            let now = [h[2], h[3], h[6]];
+            let record = &mut self.log[frame as usize - 1];
+            record.cells_made = now[0].wrapping_sub(self.cells_seen[0]);
+            record.cells_gathered = now[1].wrapping_sub(self.cells_seen[1]);
+            record.cells_missed = now[2].wrapping_sub(self.cells_seen[2]);
+            record.cells_queued = h[1].wrapping_sub(h[0]);
+            self.cells_waiting = record.cells_queued + record.cells_made;
+            record.cells = now[0];
+            record.cells_debug = [h[8], h[9], h[10], h[11], h[12]];
+            self.cells_seen = now;
+        }
+        let record = &mut self.log[frame as usize - 1];
         record.fallback_pixels = counters[0];
         record.requests = count as u32;
         record.samples = counters[2];

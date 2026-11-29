@@ -19,21 +19,22 @@ use crate::{
     COMPUTE_VISIBILITY_BINDINGS, CacheOptions, CacheStats, Camera, CameraUniform,
     HW_EDGES_BINDINGS, HW_LAYERS_BINDINGS, HW_M13_CORNERS_BINDINGS, HW_VC_BAKE_INDIRECT_BINDINGS,
     HW_VC_BAKE_INDIRECT_MOVERS_BINDINGS, HW_VC_BAKE_SKY_BINDINGS, HW_VC_BAKE_SKY_MOVERS_BINDINGS,
-    HW_VC_BAKE_WIDE_BINDINGS, HW_VC_ERROR_BOUNCE_BINDINGS, HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS,
-    HW_VC_ERROR_SHARES_BINDINGS, HW_VC_ERROR_SHARES_MOVERS_BINDINGS, HW_VC_LAG_RAYS_BINDINGS,
-    HW_VC_SHADE_BINDINGS, HW_VC_SHADE_EDGES_BINDINGS, HW_VISIBILITY_BINDINGS,
-    HW_VISIBILITY_BLEND_BINDINGS, HW_VISIBILITY_MOVERS_BINDINGS, InstancedScene, Light, LightGpu,
-    M13_BIN_ARGS_BINDINGS, M13_BIN_RAYS_BINDINGS, M13_BINS_BINDINGS, M13_CORNERS_TILES_BINDINGS,
-    M13_COVERAGE_BINDINGS, M13_MAPS_BINDINGS, M13_MISS_ARGS_BINDINGS, M13_NEAR_BINDINGS,
-    M13_PAGE_ARGS_BINDINGS, M13_PAGE_BAKE_BINDINGS, M13_PREP_BINDINGS, M13_REFERENCE_BINDINGS,
-    M13_ROOTS_BINDINGS, M13_SHADE_ARGS_BINDINGS, M13_SHADE_BACKGROUND_BINDINGS,
-    M13_SHADE_MISSES_BINDINGS, M13_SHADE_RAYS_BINDINGS, M13_TILES_BINDINGS, MaskConeKernel,
-    RECT_LIGHT_BINDINGS, RectLight, SceneTextures, VC_ARGS_BAKE_BINDINGS, VC_ARGS_BINDINGS,
-    VC_ARGS_EDGES_BINDINGS, VC_BAKE_BINDINGS, VC_BAKE_INDIRECT_BINDINGS, VC_BAKE_SKY_BINDINGS,
-    VC_BOUNCE_BINDINGS, VC_ERROR_PROBES_BINDINGS, VC_FILL_BINDINGS, VC_LEDGER_BINDINGS,
-    VC_LEDGER_RESET_BINDINGS, VC_SELF_BAKE_BINDINGS, VC_SHADE_BINDINGS, VC_SHADE_CONES_BINDINGS,
-    VC_SHADE_EDGES_BINDINGS, VC_STALE_BINDINGS, VC_STALE_TEXELS_BINDINGS, VC_UPDATE_BINDINGS,
-    camera_uniform, uniform_buffer,
+    HW_VC_BAKE_WIDE_BINDINGS, HW_VC_CELLS_ARGS_BINDINGS, HW_VC_CELLS_BINDINGS,
+    HW_VC_ERROR_BOUNCE_BINDINGS, HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS, HW_VC_ERROR_SHARES_BINDINGS,
+    HW_VC_ERROR_SHARES_MOVERS_BINDINGS, HW_VC_LAG_RAYS_BINDINGS, HW_VC_SHADE_BINDINGS,
+    HW_VC_SHADE_EDGES_BINDINGS, HW_VISIBILITY_BINDINGS, HW_VISIBILITY_BLEND_BINDINGS,
+    HW_VISIBILITY_MOVERS_BINDINGS, InstancedScene, Light, LightGpu, M13_BIN_ARGS_BINDINGS,
+    M13_BIN_RAYS_BINDINGS, M13_BINS_BINDINGS, M13_CORNERS_TILES_BINDINGS, M13_COVERAGE_BINDINGS,
+    M13_MAPS_BINDINGS, M13_MISS_ARGS_BINDINGS, M13_NEAR_BINDINGS, M13_PAGE_ARGS_BINDINGS,
+    M13_PAGE_BAKE_BINDINGS, M13_PREP_BINDINGS, M13_REFERENCE_BINDINGS, M13_ROOTS_BINDINGS,
+    M13_SHADE_ARGS_BINDINGS, M13_SHADE_BACKGROUND_BINDINGS, M13_SHADE_MISSES_BINDINGS,
+    M13_SHADE_RAYS_BINDINGS, M13_TILES_BINDINGS, MaskConeKernel, RECT_LIGHT_BINDINGS, RectLight,
+    SceneTextures, VC_ARGS_BAKE_BINDINGS, VC_ARGS_BINDINGS, VC_ARGS_EDGES_BINDINGS,
+    VC_BAKE_BINDINGS, VC_BAKE_INDIRECT_BINDINGS, VC_BAKE_SKY_BINDINGS, VC_BOUNCE_BINDINGS,
+    VC_ERROR_PROBES_BINDINGS, VC_FILL_BINDINGS, VC_LEDGER_BINDINGS, VC_LEDGER_RESET_BINDINGS,
+    VC_SELF_BAKE_BINDINGS, VC_SHADE_BINDINGS, VC_SHADE_CONES_BINDINGS, VC_SHADE_EDGES_BINDINGS,
+    VC_STALE_BINDINGS, VC_STALE_TEXELS_BINDINGS, VC_UPDATE_BINDINGS, camera_uniform,
+    uniform_buffer,
 };
 
 /// Where a frame's time goes (see [`InstancedRenderer::frame_profiled`]).
@@ -273,6 +274,23 @@ impl Cache {
                 Dispatch::Groups(bounce.min(65_535), bounce.div_ceil(65_535)),
             ));
         }
+        // World-space bounce cells (M35): every frame, a workgroup a queued
+        // cell up to the frame's plan.
+        if let Some((pipelines, Some(binds))) = &self.cells {
+            let n = self.state.cells_now().max(1);
+            list.push((
+                "cells args",
+                &pipelines[0],
+                &binds[0],
+                Dispatch::Groups(1, 1),
+            ));
+            list.push((
+                "cells",
+                &pipelines[1],
+                &binds[1],
+                Dispatch::Groups(n.min(65_535), n.div_ceil(65_535)),
+            ));
+        }
         let set = self.state.timer.as_ref().map(|t| &t.set);
         let ran: Vec<usize> = (0..list.len()).collect();
         let args = self.state.buffer(66);
@@ -334,6 +352,9 @@ struct Cache {
     indirect: Option<(wgpu::ComputePipeline, Option<wgpu::BindGroup>)>,
     /// Whether that pass traces through hardware ray queries (M14 gate 10).
     indirect_hw: bool,
+    /// World-space bounce cells (M35): the gather's sizing pass and the
+    /// gather, and their bind groups.
+    cells: Option<([wgpu::ComputePipeline; 2], Option<[wgpu::BindGroup; 2]>)>,
     /// Sky samples through hardware ray queries (M5 gate 13).
     sky_hw: bool,
     /// Rays to wide lights (M5 gate 15): the pass and its bind group.
@@ -1770,6 +1791,16 @@ impl InstancedRenderer {
         // Bounce samples trace through the camera's structures where there
         // are some (M14 gate 10).
         let bounce_hw = hw.is_some() && !pixel_cones;
+        // World-space bounce cells (M35): with hardware rays, static scenes
+        // and no streamed levels; the pages' bounce samples are then off.
+        let mut cache = cache;
+        if let Some(o) = &mut cache {
+            o.bounce_cells &=
+                bounce_hw && movable.is_empty() && moving_lights.is_empty() && stream.is_none();
+            if o.bounce_cells {
+                o.indirect = false;
+            }
+        }
         // Sky samples through the same structures (M5 gate 13), where they
         // hold the lighting's geometry: with movers through theirs too; not
         // with streamed levels (camera levels differ from lighting levels)
@@ -2214,6 +2245,15 @@ impl InstancedRenderer {
                 (kernel.entry(name), None)
             }),
             indirect_hw: bounce_hw,
+            cells: options.bounce_cells.then(|| {
+                (
+                    [
+                        kernel.entry("hw_vc_cells_args"),
+                        kernel.entry("hw_vc_cells"),
+                    ],
+                    None,
+                )
+            }),
             sky_hw: sky_rays,
             // Rays to wide lights where sky samples may use rays (the same
             // structures hold the lighting's geometry).
@@ -2897,6 +2937,33 @@ impl InstancedRenderer {
                 )
             })
         });
+        let cells_bind = self.cache.as_ref().and_then(|cache| {
+            cache.cells.as_ref().map(|(pipelines, _)| {
+                [
+                    bind_group(
+                        device,
+                        &pipelines[0],
+                        &all,
+                        &[],
+                        None,
+                        HW_VC_CELLS_ARGS_BINDINGS,
+                    ),
+                    bind_group(
+                        device,
+                        &pipelines[1],
+                        &all,
+                        &tlas,
+                        Some(&self.textures),
+                        HW_VC_CELLS_BINDINGS,
+                    ),
+                ]
+            })
+        });
+        if let (Some(cache), Some(bind)) = (&mut self.cache, cells_bind)
+            && let Some((_, b)) = &mut cache.cells
+        {
+            *b = Some(bind);
+        }
         if let (Some(cache), Some(bind)) = (&mut self.cache, bounce_bind)
             && let Some((_, b)) = &mut cache.indirect
         {

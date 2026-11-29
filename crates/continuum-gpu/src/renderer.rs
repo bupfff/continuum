@@ -592,6 +592,9 @@ impl Renderer {
                     && s.rebaked_pages == 0
                     && s.sky_rebaked == 0
                     && s.indirect_samples == 0
+                    && s.cells_made == 0
+                    && s.cells_gathered == 0
+                    && s.cells_queued == 0
             })
     }
 

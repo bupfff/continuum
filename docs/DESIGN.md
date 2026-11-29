@@ -1752,6 +1752,33 @@ grid, made, updated and read on the GPU.
   coarser levels in turn, and the cell at its level is requested.
 - **Settled:** no cell queued or made for 32 frames.
 
+**Changed in development (M35, before the gate).**
+- **Hits read cells at their own level** (at least the gathering cell's,
+  and as large as the bin's footprint at the hit), not one level coarser:
+  each level coarser per bounce reached cells metres across within six
+  bounces, whose planes refused most hits. Re-gathering then adds one
+  bounce a round (Jacobi); a cell stops once a gather with every hit's
+  cell present changes it by under 2% (the queue is first in, first out,
+  so every other queued cell gathers in between), or at 12 gathers. A hit
+  asks for a cell only where no level serves it.
+- **Variants:** up to four cells under one key, made when the earlier ones
+  do not serve a point (facing more than 60° away, or their plane more
+  than half a cell off): curved surfaces and parallel planes within a
+  cell.
+- **Rotational gradients** (Ward and Heckbert 1992): each cell keeps its
+  light's first-order change with the normal, and a read turns the light
+  to the point's normal (the field's boulders: 3.41% → 2.93% from Cycles).
+- **Contact refinement** (irradiance caching's record radii, Ward et al.
+  1988): each cell keeps its hits' harmonic mean distance; where a cell is
+  larger than half of it, the read moves to finer cells (up to three
+  levels, asked for there), blended by their weight. The ground at the
+  boulders' bases and Sponza's corners were bright (field 2.93% → 1.99%,
+  clay Sponza 13.8% → 9.6%).
+- **The budget:** a gather costs 12 bake units and takes what the frame's
+  budget leaves after the pages, at least 64 a frame. The queue holds a
+  slot's worth (a cell is queued at most once; the first quarter-sized
+  ring overflowed in Sponza and lost cells).
+
 **Scope, in order.**
 - **M35:** bounce light from cells, Lambertian, static scenes, hardware
   rays. The pages' bounce samples are off when it is on.
@@ -1766,7 +1793,8 @@ grid, made, updated and read on the GPU.
 **Not new.** Lumen's radiance cache, DDGI's probe grids, hash-grid radiance
 caching (Binder et al. 2019, *Fast path space filtering by jittered spatial
 hashing*; Gautron 2020, *Real-time ray-traced ambient occlusion of complex
-scenes using spatial hashing*). Ours keeps the cache's own rules:
+scenes using spatial hashing*); irradiance caching's records, radii and
+gradients (Ward, Rubinstein and Clear 1988; Ward and Heckbert 1992). Ours keeps the cache's own rules:
 deterministic quadrature, nothing blended from past frames, settled when
 nothing is pending.
 

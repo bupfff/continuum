@@ -112,6 +112,11 @@ pub struct Case {
     pub lag_rays: Option<bool>,
     /// `CacheOptions::bounce_hit_rays` instead of the default (M34 gate 1).
     pub bounce_hit_rays: Option<bool>,
+    /// `CacheOptions::bounce_cells` instead of the default (M35 gate 1).
+    pub bounce_cells: Option<bool>,
+    /// Every surface Lambertian with albedo 0.5, here and in Cycles
+    /// (`clay`).
+    pub clay: bool,
     /// Bounce light (`RendererOptions::bounce`) instead of the default.
     pub bounce_light: Option<bool>,
     /// `CacheOptions::far_rays` instead of the default (M23 gate 1).
@@ -212,6 +217,9 @@ impl Case {
         if let Some(b) = self.bounce_hit_rays {
             cache_options.bounce_hit_rays = b;
         }
+        if let Some(c) = self.bounce_cells {
+            cache_options.bounce_cells = c;
+        }
         if let Some(n) = self.direct_rays {
             cache_options.direct_rays = n;
             cache_options.area_texels |= n > 0;
@@ -284,6 +292,25 @@ impl Case {
         {
             cache_options.deforming_budget = b;
         }
+        // Development: `SC_CELLS=1` with `CacheOptions::bounce_cells`;
+        // `SC_CELL_ANGLE`, `SC_CELL_BASE`, `SC_CELL_BOUNCES`,
+        // `SC_CELL_BUDGET` for its settings.
+        if std::env::var_os("SC_CELLS").is_some() {
+            cache_options.bounce_cells = true;
+        }
+        let env_f32 = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
+        if let Some(a) = env_f32("SC_CELL_ANGLE") {
+            cache_options.cell_angle = a;
+        }
+        if let Some(b) = env_f32("SC_CELL_BASE") {
+            cache_options.cell_base = b;
+        }
+        if let Some(n) = env_f32("SC_CELL_BOUNCES") {
+            cache_options.cell_bounces = n as u32;
+        }
+        if let Some(n) = env_f32("SC_CELL_BUDGET") {
+            cache_options.cell_budget = n as u32;
+        }
         // Development: `SC_LAG_RAYS=1` with `CacheOptions::lag_rays`.
         if std::env::var_os("SC_LAG_RAYS").is_some() {
             cache_options.lag_rays = true;
@@ -353,6 +380,38 @@ pub fn target(r: &Renderer, (w, h): (u32, u32)) -> wgpu::TextureView {
         .create_view(&Default::default())
 }
 
+/// Every surface of `scene` Lambertian with albedo 0.5, without its
+/// textures' colours, normal maps or emission (alpha kept).
+fn clay_scene(scene: &mut InstancedScene) {
+    for tex in &mut scene.textures {
+        for px in tex.rgba.chunks_mut(4) {
+            px[..3].fill(255);
+        }
+    }
+    scene.geometry_materials.clear();
+    scene.geometry_normal_maps.clear();
+    scene.geometry_metallic_roughness.clear();
+    scene.geometry_emission.clear();
+    scene.geometry_emissive_textures.clear();
+    scene.geometry_specular.clear();
+    scene.geometry_clearcoat.clear();
+    scene.geometry_sheen.clear();
+    scene.geometry_transmission.clear();
+    for i in &mut scene.instances {
+        i.albedo = Vec3::splat(0.5);
+    }
+}
+
+/// `case` in clay (`clay_scene`), here and in its Cycles reference (a glTF
+/// case's).
+pub fn clay(mut case: Case) -> Case {
+    if !case.clay {
+        clay_scene(&mut case.scene);
+        case.clay = true;
+    }
+    case
+}
+
 /// A glTF file, its sun and sky (or the viewer's ground, sun and sky for
 /// an animated file), seen from `view` (eye and target from the scene's
 /// center) or the viewer's default view.
@@ -372,24 +431,9 @@ pub fn gltf_case(
     // Development: `SC_CLAY=1`, every surface Lambertian with albedo 0.5,
     // without its textures' colours, normal maps or emission (alpha kept),
     // here and in Cycles (as `gltf_dev`'s `GD_CLAY`).
-    if std::env::var_os("SC_CLAY").is_some() {
-        for tex in &mut scene.textures {
-            for px in tex.rgba.chunks_mut(4) {
-                px[..3].fill(255);
-            }
-        }
-        scene.geometry_materials.clear();
-        scene.geometry_normal_maps.clear();
-        scene.geometry_metallic_roughness.clear();
-        scene.geometry_emission.clear();
-        scene.geometry_emissive_textures.clear();
-        scene.geometry_specular.clear();
-        scene.geometry_clearcoat.clear();
-        scene.geometry_sheen.clear();
-        scene.geometry_transmission.clear();
-        for i in &mut scene.instances {
-            i.albedo = Vec3::splat(0.5);
-        }
+    let clay_env = std::env::var_os("SC_CLAY").is_some();
+    if clay_env {
+        clay_scene(&mut scene);
     }
     let mut ground = None;
     let (toward, irradiance) = if animated {
@@ -480,6 +524,8 @@ pub fn gltf_case(
         capped_rays: None,
         lag_rays: None,
         bounce_hit_rays: None,
+        bounce_cells: None,
+        clay: clay_env,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Gltf {
@@ -545,6 +591,8 @@ pub fn field_case() -> Case {
         capped_rays: None,
         lag_rays: None,
         bounce_hit_rays: None,
+        bounce_cells: None,
+        clay: false,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Field {
@@ -605,6 +653,8 @@ pub fn foliage_case() -> Case {
         capped_rays: None,
         lag_rays: None,
         bounce_hit_rays: None,
+        bounce_cells: None,
+        clay: false,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Instanced {
@@ -670,6 +720,8 @@ pub fn room_case(with_movers: bool) -> Case {
         capped_rays: None,
         lag_rays: None,
         bounce_hit_rays: None,
+        bounce_cells: None,
+        clay: false,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Room,
@@ -1197,7 +1249,7 @@ pub fn reference(case: &Case, out: &Path) -> std::io::Result<Vec<[f32; 3]>> {
             if let Some(t) = case.stop_time() {
                 write!(job, ", \"time\": {t}").unwrap();
             }
-            if std::env::var_os("SC_CLAY").is_some() {
+            if case.clay {
                 job.push_str(", \"clay\": true");
             }
             if let Some((z, half)) = ground {

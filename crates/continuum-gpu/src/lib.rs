@@ -888,6 +888,8 @@ const HW_ENTRY_POINTS: &[&str] = &[
     "hw_vc_bake_sky_movers",
     "hw_vc_bake_sky",
     "hw_vc_bake_wide",
+    "hw_vc_cells_args",
+    "hw_vc_cells",
     "hw_vc_lag_rays",
     "hw_vc_error_shares",
     "hw_vc_error_shares_movers",
@@ -1002,24 +1004,24 @@ pub(crate) const VC_FILL_BINDINGS: &[u32] = &[
 ];
 pub(crate) const VC_SHADE_BINDINGS: &[u32] = &[
     79, 0, 2, 3, 6, 7, 8, 9, 10, 23, 24, 25, 26, 30, 31, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52,
-    55, 56, 57, 58, 62, 73, 76,
+    55, 56, 57, 58, 62, 73, 76, 119, 120,
 ];
 /// `hw_vc_shade`: `vc_shade` with its reflection rays through ray queries:
 /// no compute hierarchy (9, 10, 25, 26), the acceleration structure (32).
 pub(crate) const HW_VC_SHADE_BINDINGS: &[u32] = &[
     0, 2, 3, 6, 7, 8, 23, 24, 30, 31, 32, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55, 56, 57, 58,
-    62, 73, 76, 79,
+    62, 73, 76, 79, 119, 120,
 ];
 /// `hw_vc_shade_edges`: `vc_shade_edges` likewise.
 pub(crate) const HW_VC_SHADE_EDGES_BINDINGS: &[u32] = &[
     0, 2, 3, 6, 7, 8, 23, 24, 30, 32, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55, 56, 57, 58, 62,
-    73, 76, 79, 81,
+    73, 76, 79, 81, 119, 120,
 ];
 /// `vc_shade_edges` (M7 gate 4): the cache's shading of listed edge
 /// pixels.
 pub(crate) const VC_SHADE_EDGES_BINDINGS: &[u32] = &[
     79, 0, 2, 3, 6, 7, 8, 9, 10, 23, 24, 25, 26, 30, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55,
-    56, 57, 58, 62, 73, 76, 81,
+    56, 57, 58, 62, 73, 76, 81, 119, 120,
 ];
 /// Bounce light's samples through hardware ray queries (M14 gate 10): no
 /// compute hierarchy (0, 9, 10, 25, 26), the acceleration structure (32).
@@ -1041,6 +1043,10 @@ pub(crate) const HW_VC_BAKE_SKY_MOVERS_BINDINGS: &[u32] =
 /// Rays to wide lights (M5 gate 15).
 pub(crate) const HW_VC_BAKE_WIDE_BINDINGS: &[u32] =
     &[2, 3, 23, 24, 30, 32, 33, 34, 37, 38, 41, 43, 52, 54, 117];
+/// World-space bounce cells (M35): the gather's sizing, and the gather.
+pub(crate) const HW_VC_CELLS_ARGS_BINDINGS: &[u32] = &[41, 119];
+pub(crate) const HW_VC_CELLS_BINDINGS: &[u32] =
+    &[0, 2, 3, 6, 8, 24, 30, 32, 41, 52, 55, 56, 57, 58, 119, 120];
 /// Deforming objects' shadows by rays (M33).
 pub(crate) const HW_VC_LAG_RAYS_BINDINGS: &[u32] = &[
     0, 2, 3, 6, 7, 8, 23, 24, 30, 31, 32, 33, 35, 36, 37, 40, 41, 52, 55, 56, 57, 58, 59, 62, 76,
@@ -1090,7 +1096,7 @@ pub(crate) const VC_LEDGER_BINDINGS: &[u32] =
 /// visibility (the scene's hierarchies instead of a visibility buffer).
 pub(crate) const VC_SHADE_CONES_BINDINGS: &[u32] = &[
     0, 2, 3, 5, 6, 7, 8, 9, 10, 23, 24, 25, 26, 29, 30, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55,
-    56, 57, 58, 62,
+    56, 57, 58, 62, 73, 76, 79, 119, 120,
 ];
 /// The compute `visibility` pass's bindings, for other modules.
 pub(crate) const COMPUTE_VISIBILITY_BINDINGS: &[u32] = VISIBILITY_BINDINGS;
@@ -1457,6 +1463,13 @@ impl MaskConeKernel {
             .iter()
             .find(|(_, p)| *p == pipeline)
             .map_or("", |(name, _)| *name)
+    }
+
+    /// Diagnostics: every entry point's name, the compute module's then the
+    /// hardware-ray module's.
+    #[doc(hidden)]
+    pub fn entry_names() -> (Vec<&'static str>, Vec<&'static str>) {
+        (ENTRY_POINTS.to_vec(), HW_ENTRY_POINTS.to_vec())
     }
 
     /// The bindings (group 0) entry point `name` uses in the hardware-ray
