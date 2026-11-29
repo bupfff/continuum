@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <b>Real-time lighting that is computed, not approximated.</b><br>
-  Exact soft shadows from area lights, no noise, and nothing blended from past frames.
+  <b>Real-time lighting with no noise and no history.</b><br>
+  Soft shadows from area lights computed whole, kept until they could change, and nothing blended from past frames.
 </p>
 
 <p align="center">
@@ -37,15 +37,16 @@
 ## At a glance
 
 Continuum is a real-time renderer, written in Rust on
-[wgpu](https://wgpu.rs) compute shaders. It does the expensive part of
-lighting (how much of each light every surface can see) exactly, and keeps
-the answers until they could actually have changed. Every claim it makes is
+[wgpu](https://wgpu.rs) compute shaders. It computes the expensive part of
+lighting (how much of each light every surface can see) whole, with no
+random samples, and keeps the answers until they could actually have
+changed: a kept answer is identical to computing it again. Every claim it makes is
 measured against [Blender's Cycles](https://www.cycles-renderer.org/), a
 reference path tracer.
 
-| **Exact** | **Instant** | **Huge** |
+| **Noise-free** | **Instant** | **Huge** |
 |---|---|---|
-| One cone from a point to a whole light answers what it can see: soft shadows from area lights, with no random samples and no noise, within 0.4–3% of Cycles in our tests. | Light is cached on surfaces and recomputed only where it could have changed, in the same frame. Re-coloring a light costs nothing; nothing is blended from past frames. | Instanced and streamed worlds: a million boulders (ten billion triangles) or 36,864 unique streamed rocks, flown at 60 fps on a fanless laptop. |
+| One cone from a point to a whole light answers what it can see (soft shadows), and fixed sets of hardware rays answer the sky and bounce light: no random samples and no noise. Direct light is within 0.4–3% of Cycles in our tests, whole scenes 1–21%. | Light is cached on surfaces and recomputed only where it could have changed, in the same frame. Re-coloring a light costs nothing; nothing is blended from past frames. | Instanced and streamed worlds: a million boulders (ten billion triangles) or 36,864 unique streamed rocks, flown at 60 fps on a fanless laptop. |
 
 It ships as a library, a [Bevy](https://bevyengine.org) plugin, and a
 viewer that flies through your own glTF files. It is experimental: v0.3
@@ -54,7 +55,7 @@ works and is measured, but the API will change.
 | | |
 |---|---|
 | **Try it in a minute** | On a Mac with Apple silicon, one Terminal command installs the viewer ([Try it](#try-it)); drop a `.glb` file on it and fly around. |
-| **Good at** | Soft shadows from area lights that are exact and free of noise in every frame; very large instanced or streamed worlds; lights that change color at no cost. |
+| **Good at** | Soft shadows from area lights, free of noise in every frame; very large instanced or streamed worlds; lights that change color at no cost. |
 | **Runs on** | Apple silicon Macs (Metal): tested and measured. Linux (Vulkan): the tests pass on a software GPU. Windows, NVIDIA and AMD: untested, and may not run yet. Needs a GPU with compute shaders; glass and streaming need hardware ray tracing. |
 | **Not yet** | Bounce light from moving lights, phones and the web, a stable API. See [Where it stands](#where-it-stands). |
 | **License** | Free for noncommercial use ([PolyForm Noncommercial 1.0.0](LICENSE.md)). Commercial use needs a license from Penumbral Labs: [open an issue](https://github.com/bupfff/continuum/issues). |
@@ -62,13 +63,13 @@ works and is measured, but the API will change.
 ## Gallery
 
 Real assets opened as they are, with the viewer's defaults (an object in the
-studio HDRI, its softboxes made lights with exact soft shadows; a larger
+studio HDRI, its softboxes made lights with soft shadows; a larger
 scene outdoors), on an M4 MacBook Air.
 
 <p align="center">
   <img alt="Orbiting FlightHelmet in a studio: leather, glass, brass and wood on a grey floor, soft shadows from the studio's softboxes" src="docs/images/media-helmet.webp" width="720">
   <br>
-  <sub>FlightHelmet (CC0) in the studio HDRI: its softboxes are lights with exact soft shadows; the camera orbits, the lighting stays still and exact.</sub>
+  <sub>FlightHelmet (CC0) in the studio HDRI: its softboxes are lights with noise-free soft shadows; the camera orbits, the lighting stays still and identical frame to frame.</sub>
 </p>
 
 | | | |
@@ -205,7 +206,7 @@ Selected numbers (1280×720, Apple M4, release builds):
 | Moving objects among a million | 1.06–1.09× a still frame, never stale | M9 G1 |
 | A sun moving at real speed over the million | 0.98–1.02× a still sun, every shown result within a certified bound | M9 G6 |
 | The boulder field from 40 m up | 11.67% from Cycles with bounce light; 10.41% without (13.83% before coarse texels averaged their area) | M22 G10, M25 G1 |
-| Changing a light's color | free and exact: nothing is re-computed | M5 G6 |
+| Changing a light's color | free: nothing is re-computed, and diffuse light stays exact (rough reflections keep their old direction weighting, M27) | M5 G6 |
 | Anti-aliasing at edges, in a slow turn | 0.31–0.38× one ray's error; frame-to-frame 0.30–0.42× | M15 G1 |
 | Thin glass against Cycles | 5.08% (drawn opaque 85%, as alpha blending 14%); 1.22× the frame | M16 G2 |
 
@@ -221,7 +222,7 @@ lights:
 | Real-time GI with caches and temporal accumulation (e.g. Unreal's Lumen) | Recent engines | From simplified versions of the scene | Accumulated over frames, so lighting trails behind changes | Yes, with lag |
 | Baked lightmaps | Many games, architecture | Exact, computed offline | None | No: any change needs a new bake |
 | Path tracing | Film, Blender's Cycles | The reference | Noisy until many samples converge; seconds or more a frame | Yes |
-| **Continuum** | | **Computed per point and light by one cone: direct soft shadows within 0.4–3% of Cycles in our tests** | **None: no random samples, no past frames** | **Yes: exact, in the same frame** |
+| **Continuum** | | **Computed per point and light by one cone: direct soft shadows within 0.4–3% of Cycles in our tests** | **None: no random samples, no past frames** | **Yes: identical to a recompute, in the same frame** |
 
 A fair note: this compares *methods*. Continuum's numbers are measured
 against Cycles; we have not benchmarked against Unreal, Unity or Godot, and
@@ -524,7 +525,7 @@ kept while they stay in view.
 
 **Your own glTF files** (`--gltf scene.glb`): lit by the file's own lights
 and the sky, or else a studio HDRI (objects under 10 m across) or an
-outdoor one (larger scenes, whose sun becomes a light with exact soft
+outdoor one (larger scenes, whose sun becomes a light with soft
 shadows); `--sky`, `--no-sky` and `--env` choose instead. Seen from the
 file's camera, or framed around an object, or from inside a large scene at
 eye height; on a grey ground (`--no-ground` leaves it out); playing the

@@ -280,7 +280,9 @@ Cycles); FLIP not yet.*
 - *Why:* this becomes phase 1's measure of "settles", replacing the
   single "settled at" time.
 
-**E3 — the primitive audit (one gate).**
+**E3 — the primitive audit (one gate).** *Done 2026-11-28 (M28 G1):
+cones win soft shadows near occluders, tie on the room's panel; the field
+was invalid (its sun-only reference is dark).*
 - *What:* direct light on fine texels by cones against N stratified
   hardware rays (N = 16, 64, 256), at equal time and at equal error
   against Cycles. Three scenes: the room's panel, the helmet's
@@ -312,7 +314,8 @@ machine, run attended).**
 large light, plus a wire fence. Record speed, warm-up and error against
 Cycles, so worst cases are tracked, not only typical ones.
 
-**E7 — claims (writing only).** Reword the README tagline and the
+**E7 — claims (writing only).** *Done 2026-11-28: DESIGN §2 and §2.1,
+§3.2's role, the README's tagline and "Noise-free" column.* Reword the README tagline and the
 "Exact" column, and state §3's five kinds in DESIGN. Do it after E3, so
 the paradigm sentence changes once.
 

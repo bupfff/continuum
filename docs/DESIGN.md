@@ -12,8 +12,44 @@ typical case, and every claim must be measured.
 
 ## 2. The paradigm in one sentence
 
-Ask cones what they see, answer in bits, and never ask again until the answer
-could have changed by more than you can see.
+Keep each surface's light, computed whole and without noise, and compute
+it again only where it could have changed by more than you can see.
+
+(Rewritten 2026-11-28, `docs/REVIEW.md` E7.) The first sentence was "ask
+cones what they see, answer in bits, and never ask again until the answer
+could have changed by more than you can see". Measured one subsystem at a
+time, hardware rays then replaced cones almost everywhere:
+- primary visibility (M2 G2);
+- probes (M4 G13);
+- wide light windows (M5 G14);
+- the sky and bounce light, as hemispherical gathers (M5 G13, M22–M24);
+- coarse texels (M22 G10, M25 G1).
+
+M28 G1 measured the two at equal error. Cones win soft shadows near
+their occluders, where rays cost 1.52× at the cone's error, and tie on a
+room-sized panel (`docs/results/m28-gate1.md`). So cones are one of two
+visibility estimators, the one for area lights' soft shadows on fine
+texels. The core is the persistent view-dependent cache and its
+consistency with a recompute (§2.1).
+
+### 2.1 What "exact" and "certified" mean here
+
+Every operation is one of these kinds (`docs/REVIEW.md` §3):
+
+| Kind | Operations | What holds |
+|---|---|---|
+| Exact in the model | a light's colour or intensity changing (cached ratios: light is linear in emitted power) | identical to a recompute (rough reflections' direction weighting, M27, keeps the old colours) |
+| Consistent | rigid movers' invalidation (M9 G1); streamed lighting levels (M14 G4–G5); deforming objects once they stop | bit-identical to a recompute of the same discrete model, checked by equality |
+| Bounded against the model | a moving sun on a lattice (M9 G6); bounce light with movers (M22) | within a certified bound of a recompute |
+| Deterministic quadrature, measured | cone bins, hemicube bins of rays, area texels' rays, texel interpolation, prefiltering | no noise; bias measured against Cycles only |
+| Statistical | the error report (M4 G13) | an estimate and a one-sided 95% bound |
+| Heuristic | `bounce_settles`, `bounce_rest`, the sky later, page priorities | none |
+
+"Certified" always means against a recompute of the model, never against
+reality. The settled cache was 14–23% from lighting exact at each pixel
+(M4 G13), and bounds in the max norm against the continuous problem are
+not useful: at a shadow edge any finite discretization can be off by a
+light's whole value.
 
 ## 3. Pillars
 
@@ -78,6 +114,15 @@ and GI (wide cones, radiance-cascade style).
 
 On the GPU, one cone maps to one subgroup: lanes own bins, the subgroup walks
 the hierarchy in lockstep (no divergence), and a ballot builds the mask.
+
+**Its role since M28 G1 (2026-11-28).** Cones bake area lights' shares on
+fine texels, the job where they beat hardware rays at equal error (soft
+shadows near their occluders; `docs/results/m28-gate1.md`). Coarse texels
+average 64 rays over their area, keeping the cone's value where the rays
+agree with it within their sampling error (M26 G1). The sky, bounce
+light, wide windows, probes and primary visibility use rays (§2). The
+closest prior art for answering in bits is Schwarz and Stamminger's
+bitmask soft shadows (2007; `docs/results/e8-literature.md`).
 
 ### 3.3 Quality contract (the quality model)
 
