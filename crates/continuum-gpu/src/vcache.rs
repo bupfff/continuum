@@ -135,7 +135,7 @@ const INDIRECT_RETRY: u32 = 4;
 const HIT_PENDING_CAP: usize = 1 << 18;
 
 /// What `plan_page` did with a page.
-#[derive(PartialEq)]
+#[derive(PartialEq, Debug)]
 enum Planned {
     Baked,
     /// Not baked, and not to be (resident, outside its grid, or waiting
@@ -299,6 +299,13 @@ pub struct CacheOptions {
     /// diffuse part loses what the specular layer gains. On by default (M27
     /// gate 2, with `lobe_light`).
     pub dielectric_exact: bool,
+    /// Pixels' requests for pages and requests for light at hits (bounce
+    /// and reflection rays) are deduplicated apart (M29). With one
+    /// fingerprint per page, a hit's request in the same frame hid the
+    /// pixels' own: the page then waited, as a hit's, behind every other
+    /// hit's page, and its pixels showed their light unshadowed (Sponza: a
+    /// curtain over 12% of the frame for 20 s).
+    pub request_split: bool,
     /// Diagnostics (E3, `docs/REVIEW.md` §8, the primitive audit): with
     /// `area_texels` and hardware rays, every texel's share of each static
     /// rect light from this many hardware rays from its centre (a multiple
@@ -534,6 +541,7 @@ impl Default for CacheOptions {
             lobe_light: true,
             dielectric_exact: true,
             direct_rays: 0,
+            request_split: false,
             far_rays: false,
             last_rays: false,
             far_samples: false,
@@ -955,6 +963,12 @@ fn hash(k: [u32; 3]) -> u32 {
     h ^= h >> 12;
     h
 }
+
+/// Diagnostics (`check_table`): entries the CPU's page table holds, those
+/// the GPU's copy differs at, and a few of the latter (index, CPU entry,
+/// GPU entry).
+#[doc(hidden)]
+pub type TableCheck = (usize, usize, Vec<(usize, [u32; 4], [u32; 4])>);
 
 /// A resident page as read back for diagnostics
 /// ([`crate::InstancedRenderer::read_cache_pages`]).
@@ -1589,7 +1603,12 @@ impl VirtualCache {
             ),
             (
                 36,
-                storage("page table", bytemuck::cast_slice(&table.entries), copy_dst),
+                // Read back by `check_table` (diagnostics).
+                storage(
+                    "page table",
+                    bytemuck::cast_slice(&table.entries),
+                    copy_dst | wgpu::BufferUsages::COPY_SRC,
+                ),
             ),
             (
                 37,
@@ -2364,7 +2383,8 @@ impl VirtualCache {
             // z: probe pixels (M4 gate 13).
             extra: [
                 (self.options.indirect && self.options.emission_bounce) as u32
-                    | (self.options.direct_rays / 16).min(255) << 8,
+                    | (self.options.direct_rays / 16).min(255) << 8
+                    | (self.options.request_split as u32) << 16,
                 self.extra_y(),
                 self.probes(),
                 self.options.aa_rays.max(0.0).to_bits(),
@@ -3198,6 +3218,12 @@ impl VirtualCache {
         let tiles = self.readbacks[slot].tiles as usize;
         let counters = &words[4 * tiles..4 * tiles + STATS_BYTES as usize / 4];
         let count = (counters[1] as usize).min(tiles);
+        if trace_jobs() {
+            eprintln!(
+                "requests frame {frame}: {} asked, {tiles} held",
+                counters[1]
+            );
+        }
         let requests: Vec<([u32; 3], u32)> = words[..4 * count]
             .as_chunks::<4>()
             .0
@@ -3507,6 +3533,81 @@ impl VirtualCache {
     }
 
     /// Binding `binding`'s buffer read back now (waiting for all GPU work).
+    /// Diagnostics: the CPU's page table against the GPU's (waits for the
+    /// GPU): entries the CPU holds, and those the GPU's copy differs at,
+    /// with a few of the latter (index, CPU entry, GPU entry).
+    pub(crate) fn check_table(&self, device: &wgpu::Device) -> TableCheck {
+        let raw = self.read_buffer(device, 36);
+        let gpu: &[[u32; 4]] = bytemuck::cast_slice(&raw);
+        let stale_raw = self.read_buffer(device, 62);
+        let stale: &[u32] = bytemuck::cast_slice(&stale_raw);
+        let mut marks = std::collections::BTreeMap::<u32, usize>::new();
+        let (mut held, mut differ, mut some) = (0, 0, Vec::new());
+        for (i, e) in self.table.entries.iter().enumerate() {
+            if e[0] == EMPTY {
+                continue;
+            }
+            *marks
+                .entry(stale.get(e[3] as usize).copied().unwrap_or(0))
+                .or_insert(0) += 1;
+            held += 1;
+            if gpu.get(i) != Some(e) {
+                differ += 1;
+                if some.len() < 8 {
+                    some.push((i, *e, gpu.get(i).copied().unwrap_or([0; 4])));
+                }
+            }
+        }
+        eprintln!("stale marks of mapped slots (mark: count): {marks:?}");
+        // The map against the table: each key mapped should sit at its entry.
+        let (mut mapped, mut lost) = (0usize, Vec::new());
+        for (k, &(slot, entry)) in &self.map {
+            mapped += 1;
+            let e = self.table.entries[entry as usize];
+            if ([e[0], e[1], e[2]] != *k || e[3] != slot) && lost.len() < 6 {
+                lost.push((*k, slot, entry, e));
+            }
+        }
+        let lost_count = self
+            .map
+            .iter()
+            .filter(|(k, (slot, entry))| {
+                let e = self.table.entries[*entry as usize];
+                [e[0], e[1], e[2]] != **k || e[3] != *slot
+            })
+            .count();
+        eprintln!("map: {mapped} keys, {lost_count} not at their entry: {lost:?}");
+        // Each mapped key looked up as the shader does: from its home,
+        // linear probing, stopping at an empty entry or after `MAX_PROBE`.
+        let mask = self.table.entries.len() - 1;
+        let mut unreachable = Vec::new();
+        let mut unreachable_count = 0usize;
+        for (k, &(_, entry)) in &self.map {
+            let mut i = hash(*k) as usize & mask;
+            let mut found = false;
+            for _ in 0..MAX_PROBE {
+                let e = self.table.entries[i];
+                if e[0] == EMPTY {
+                    break;
+                }
+                if [e[0], e[1], e[2]] == *k {
+                    found = true;
+                    break;
+                }
+                i = (i + 1) & mask;
+            }
+            if !found {
+                unreachable_count += 1;
+                if unreachable.len() < 6 {
+                    let home = hash(*k) as usize & mask;
+                    unreachable.push((*k, home, entry));
+                }
+            }
+        }
+        eprintln!("unreachable by lookup: {unreachable_count}: {unreachable:?}");
+        (held, differ, some)
+    }
+
     pub(crate) fn read_buffer(&self, device: &wgpu::Device, binding: u32) -> Vec<u8> {
         let source = self.buffer(binding);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3798,6 +3899,24 @@ impl VirtualCache {
             }
         }
         let mut order: Vec<(u32, [u32; 3])> = Vec::with_capacity(requests.len());
+        // Diagnostics: `CONTINUUM_TRACE_OBJECT=<m>` prints that object's
+        // requests as the plan sees them.
+        if let Some(obj) = trace_object() {
+            for (k, priority) in &requests {
+                let (m, c, mip, page) = unpack(*k);
+                // `CONTINUUM_TRACE_OBJECT=-1` (as u32: every object): the
+                // first requests only.
+                if m == obj
+                    || (obj == u32::MAX && priority & 0xff == 1 && priority & SECONDARY == 0)
+                {
+                    eprintln!(
+                        "object frame {} m{m} c{c} mip{mip} {page:?} priority {priority:#x} in map {}",
+                        self.frame,
+                        self.map.contains_key(k)
+                    );
+                }
+            }
+        }
         for (k, priority) in requests {
             if priority & WANTS_SAMPLES != 0 || self.map.contains_key(&k) {
                 continue;
@@ -3852,7 +3971,9 @@ impl VirtualCache {
         let sky_later =
             self.sky && self.options.sky_later && self.moving == 0 && !self.options.indirect;
         let mut lit_reserved = 0u32;
-        for (priority, k) in order {
+        let order_len = order.len();
+        for (n, (priority, k)) in order.into_iter().enumerate() {
+            let spent_before = self.spent;
             let planned = self.plan_page(
                 device,
                 (priority, k),
@@ -3861,6 +3982,13 @@ impl VirtualCache {
                 &mut evicted_now,
                 &mut lit_reserved,
             );
+            if trace_object().is_some_and(|o| o == k[0]) {
+                let (m, c, mip, page) = unpack(k);
+                eprintln!(
+                    "plan frame {} m{m} c{c} mip{mip} {page:?} priority {priority:#x}: {planned:?} ({n} of {order_len}, spent {spent_before} of {budget})",
+                    self.frame
+                );
+            }
             if planned == Planned::Full {
                 break;
             }
@@ -4257,6 +4385,16 @@ fn trace_lighting() -> bool {
 
 /// Diagnostics: `CONTINUUM_TRACE_BAKES` set prints every page planned and
 /// every bounce retry (stderr).
+fn trace_object() -> Option<u32> {
+    static V: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("CONTINUUM_TRACE_OBJECT")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|v| v as u32)
+    })
+}
+
 fn trace_bakes() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("CONTINUUM_TRACE_BAKES").is_some())

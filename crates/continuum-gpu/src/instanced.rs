@@ -3980,6 +3980,14 @@ impl InstancedRenderer {
         check
     }
 
+    /// Diagnostics: the cache's page table, the CPU's against the GPU's.
+    #[doc(hidden)]
+    pub fn check_cache_table(&self) -> Option<crate::vcache::TableCheck> {
+        self.cache
+            .as_ref()
+            .map(|c| c.state.check_table(&self.device))
+    }
+
     /// Diagnostics: every page resident in the lighting cache with channel
     /// `channel` of its texels (one per light, then the sky's). Waits for the
     /// GPU; empty without a cache.

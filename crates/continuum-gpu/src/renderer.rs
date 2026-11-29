@@ -554,6 +554,13 @@ impl Renderer {
         self.inner.cache_stats()
     }
 
+    /// Diagnostics: the cache's page table, the CPU's against the GPU's
+    /// (entries held, entries that differ, a few of those).
+    #[doc(hidden)]
+    pub fn check_cache_table(&self) -> Option<crate::vcache::TableCheck> {
+        self.inner.check_cache_table()
+    }
+
     /// What camera-level streaming did in the latest frame (`None` without
     /// it; M14 gate 1).
     pub fn stream_stats(&self) -> Option<StreamStats> {

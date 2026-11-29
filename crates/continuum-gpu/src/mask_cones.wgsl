@@ -6052,9 +6052,15 @@ var<workgroup> fallback_count: atomic<u32>;
 // keys with the same 32-bit fingerprint count as one; the other is requested
 // again in a later frame.
 fn vc_request(k: vec3<u32>, priority: u32) {
-    let fp = vc_hash(k) | 1u;
+    // With `CacheOptions::request_split` (extra.x bit 16; M29), requests for
+    // light at hits (SECONDARY) and pixels' requests are kept apart: one
+    // fingerprint per key let a bounce or reflection ray's request for a
+    // page hide the pixels' own, which then waited behind every hit's page
+    // (Sponza: 12% of the frame unshadowed for 20 s).
+    let tag = select(0u, 0x9E3779B9u, (priority & SECONDARY) != 0u && (vc.extra.x & 0x10000u) != 0u);
+    let fp = (vc_hash(k) ^ tag) | 1u;
     let mask = vc.jobs.w;
-    var i = vc_hash(vec3<u32>(k.z, k.x, k.y)) & mask;
+    var i = vc_hash(vec3<u32>(k.z, k.x ^ tag, k.y)) & mask;
     for (var probe = 0u; probe < 32u; probe++) {
         let r = atomicCompareExchangeWeak(&request_set[i], 0u, fp);
         if (r.exchanged) {

@@ -96,6 +96,8 @@ pub struct Case {
     /// `CacheOptions::lobe_light` and `dielectric_exact` instead of the
     /// defaults (M27 gate 1).
     pub lobe: Option<bool>,
+    /// `CacheOptions::request_split` instead of the default (M29 gate 1).
+    pub request_split: Option<bool>,
     /// Bounce light (`RendererOptions::bounce`) instead of the default.
     pub bounce_light: Option<bool>,
     /// `CacheOptions::far_rays` instead of the default (M23 gate 1).
@@ -181,6 +183,9 @@ impl Case {
         if let Some(a) = self.area_spread {
             cache_options.area_spread = a;
         }
+        if let Some(r) = self.request_split {
+            cache_options.request_split = r;
+        }
         if let Some(l) = self.lobe {
             cache_options.lobe_light = l;
             cache_options.dielectric_exact = l;
@@ -213,6 +218,13 @@ impl Case {
             .and_then(|v| v.parse().ok())
         {
             cache_options.bounce_tail = t;
+        }
+        // Development: `SC_FLOOR_OVERRUN` for `CacheOptions::floor_overrun`.
+        if let Some(o) = std::env::var("SC_FLOOR_OVERRUN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            cache_options.floor_overrun = o;
         }
         // Development: `SC_BOUNCES` bounces instead of the default.
         if let Some(b) = std::env::var("SC_BOUNCES")
@@ -362,6 +374,7 @@ pub fn gltf_case(
         area_texels: None,
         area_spread: None,
         lobe: None,
+        request_split: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Gltf {
@@ -419,6 +432,7 @@ pub fn field_case() -> Case {
         area_texels: None,
         area_spread: None,
         lobe: None,
+        request_split: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Field {
@@ -490,6 +504,7 @@ pub fn room_case(with_movers: bool) -> Case {
         area_texels: None,
         area_spread: None,
         lobe: None,
+        request_split: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Room,
@@ -547,8 +562,10 @@ pub fn settle(
         {
             let st = r.stats().unwrap_or_default();
             eprintln!(
-                "settle {f} ({t:.1} s): resident {} baked {} requests {} bounce {} incomplete {} budget {} spent {}",
+                "settle {f} ({t:.1} s): resident {} visible {} spent by mip {:?} baked {} requests {} bounce {} incomplete {} budget {} spent {}",
                 st.resident,
+                st.visible_pages,
+                st.spent_by_mip,
                 st.pages_baked,
                 st.requests,
                 st.indirect_samples,
@@ -657,6 +674,16 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
         if under_1.is_none() && f > 4 && share < 0.01 {
             under_1 = Some((f, t));
         }
+        // Development: `SC_CHECK_TABLE=<frame>` compares the cache's page
+        // tables at that frame of the warm-up.
+        if std::env::var("SC_CHECK_TABLE")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            == Some(f)
+            && let Some((held, differ, some)) = r.check_cache_table()
+        {
+            eprintln!("table at frame {f}: {held} entries, {differ} differ: {some:?}");
+        }
         // Time to accuracy (E2): the image at each mark passed.
         while marked.len() < MARKS.len() && t >= MARKS[marked.len()] {
             let image = r.read_colors();
@@ -664,6 +691,38 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
         }
     });
     let settled_cold = r.read_colors();
+    // Development: `SC_SAVE_MARKS=1` saves the cold marks' images and the
+    // settled one (out/scorecard).
+    if std::env::var_os("SC_SAVE_MARKS").is_some() {
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("out/scorecard");
+        let m = settled_cold
+            .iter()
+            .flatten()
+            .map(|&x| x as f64)
+            .sum::<f64>()
+            / (3 * settled_cold.len()) as f64;
+        let e = (0.18 / m) as f32;
+        for (mark, image) in &marked {
+            save(
+                image,
+                (W, H),
+                e,
+                &out.join(format!("{}.cold{mark}.png", case.name)),
+            );
+            let bytes: Vec<u8> = image
+                .iter()
+                .flatten()
+                .flat_map(|x| x.to_le_bytes())
+                .collect();
+            std::fs::write(out.join(format!("{}.cold{mark}.f32", case.name)), bytes).unwrap();
+        }
+        save(
+            &settled_cold,
+            (W, H),
+            e,
+            &out.join(format!("{}.cold_settled.png", case.name)),
+        );
+    }
     let cold = MARKS
         .iter()
         .map(|&mark| {
