@@ -29,9 +29,10 @@ jobs:
     name: Linux, Vulkan (lavapipe)
     runs-on: ubuntu-24.04
     # The tests took 26 min on 2026-11-29 at 00:42 and 40 min at 04:24 on
-    # the same image; two runs between were cut off 7 min in (the runner
-    # lost, likely memory) and passed when re-run.
-    timeout-minutes: 75
+    # the same image; three runs were cut off 7 min in, while four heavy
+    # GPU tests ran together (the runner lost, likely memory), so the tests
+    # run two at a time.
+    timeout-minutes: 90
     env:
       WGPU_BACKEND: vulkan
       WGPU_ADAPTER_NAME: llvmpipe
@@ -60,7 +61,7 @@ jobs:
           CONTINUUM_PIPELINE_TIMES: 1
         run: cargo run --release -p continuum-gpu --example kernel_setup
       - name: Tests
-        run: cargo test --release $LIBRARY -- --nocapture
+        run: cargo test --release $LIBRARY -- --nocapture --test-threads=2
 
   windows-dx12:
     name: Windows, DX12 shaders (DXC)
