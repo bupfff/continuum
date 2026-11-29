@@ -4284,8 +4284,10 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
         let count = PAGE_TEXELS * lights_n;
         var entry = NONE;
         // At most `DEFERRED_A_FRAME` re-baked a frame (outside the bake
-        // budget: more made BrainStem's moving frames 1.17× longer).
-        if (atomicLoad(&mover_stats[5]) + count <= vc.movers.z && atomicAdd(&mover_stats[25], 1u) < DEFERRED_A_FRAME) {
+        // budget: more made BrainStem's moving frames 1.17× longer), times
+        // extra.x's top byte while the error-first dial pushes (M30).
+        let per_frame = DEFERRED_A_FRAME * max(vc.extra.x >> 24u, 1u);
+        if (atomicLoad(&mover_stats[5]) + count <= vc.movers.z && atomicAdd(&mover_stats[25], 1u) < per_frame) {
             entry = append_page(s, info.xyz, lo, hi);
         }
         if (entry == NONE) {
@@ -6296,10 +6298,15 @@ fn vc_light_terms(exact: bool, f: ShownPage, point: vec3<f32>, normal: vec3<f32>
 var<private> err_probe_shares: array<f32, 8>;
 var<private> err_probe_sky: f32 = 0.0;
 
-// Per probe, 16 words: each light's exact share (0–7) and the sky's (8),
-// from `hw_vc_error_shares`; then from `vc_error_probes` the squared
-// difference between shown and exact summed over channels (12), the exact
-// value summed over channels (13), 1 on a surface (14).
+// Per probe, 32 words: each light's exact share (0–7) and the sky's (8),
+// from `hw_vc_error_shares`; bounce light's irradiance at its point (16–18,
+// from `hw_vc_error_bounce`, M30); then from `vc_error_probes` the slot of the
+// page shown (9; −1: none), flags (10: 1 a page found, 2 its sky a guess,
+// 4 at the wanted mip, 8 marked stale or deferred, 16 without its bounce
+// samples; M30), the squared
+// difference between shown and
+// exact summed over channels (12), the exact value summed over channels
+// (13), 1 on a surface (14).
 @group(0) @binding(84) var<storage, read_write> err_probes: array<f32>;
 
 // Probe `k`'s pixel: an R2 pattern, moved each frame.
@@ -6329,32 +6336,50 @@ fn vc_error_probes(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
     let surf = hit.mesh != NONE && vis[pixel].w == 0u;
     let shown = colors[pixel].xyz;
     var exact = shown;
+    var slot = -1.0;
+    var flags = 0u;
     if (surf) {
-        for (var l = 0u; l < 8u; l++) { err_probe_shares[l] = err_probes[16u * k + l]; }
-        err_probe_sky = err_probes[16u * k + 8u];
+        for (var l = 0u; l < 8u; l++) { err_probe_shares[l] = err_probes[32u * k + l]; }
+        err_probe_sky = err_probes[32u * k + 8u];
         let surface = camera.eye.xyz + dir * hit.distance;
         let c = tri_vchart[hit.tri];
         let uv = chart_uv(hit.mesh, hit.tri, surface);
         let wanted = min(vc_mip(hit.distance), vc_top_mip(c, hit.mesh));
         let f = vc_find_shown(hit.mesh, c, uv, wanted);
+        if (f.found) {
+            slot = f32(f.slot);
+            flags = 1u | select(0u, 2u, f.guess) | select(0u, 4u, f.mip == wanted)
+                | select(0u, 8u, atomicLoad(&slot_stale[f.slot]) != 0u)
+                | select(0u, 16u, vc.indirect.y == 1u && unpack2x16float(indirect[indirect_at(f.slot, 0u, 0u)].y).y == 0.0);
+        }
         let point = surface + hit.normal * surface_offset(hit.distance);
         let normal = mapped_normal(hit.mesh, hit.tri, surface, shading_normal(hit.mesh, hit.tri, surface, -dir), hit.distance, dir);
         let base = surface_albedo(hit.mesh, hit.tri, surface, hit.distance, dir, hit.normal);
         let mat = material_at(hit.mesh, hit.tri, surface, hit.normal, hit.distance, dir);
         let a = vc_light_terms(false, f, point, normal, base, mat, dir);
         let b = vc_light_terms(true, f, point, normal, base, mat, dir);
+        // Bounce light (M30): the page's as shown, against the gather at
+        // the probe's own point.
+        var bounce_shown = vec3<f32>(0.0);
+        var bounce_exact = vec3<f32>(0.0);
+        if (vc.indirect.y == 1u) {
+            if (f.found) { bounce_shown = indirect_light(f.slot, f.r); }
+            bounce_exact = vec3<f32>(err_probes[32u * k + 16u], err_probes[32u * k + 17u], err_probes[32u * k + 18u]);
+        }
         // As `vc_hit_color` combines them.
         var diffuse = base;
         if (mat.y >= 0.0) {
             let ab = env_brdf(max(dot(normal, -dir), 1e-4), mat.y);
             diffuse = base * (1.0 - mat.x) * (1.0 - (0.04 * ab.x + ab.y) * dielectric_fix(max(dot(normal, -dir), 1e-4), mat.y));
         }
-        exact = shown - (diffuse * (a[0] - b[0]) / 3.14159265 + (a[1] - b[1]));
+        exact = shown - (diffuse * (a[0] + bounce_shown - b[0] - bounce_exact) / 3.14159265 + (a[1] - b[1]));
     }
     let d = shown - exact;
-    err_probes[16u * k + 12u] = dot(d, d);
-    err_probes[16u * k + 13u] = exact.x + exact.y + exact.z;
-    err_probes[16u * k + 14u] = select(0.0, 1.0, surf);
+    err_probes[32u * k + 9u] = slot;
+    err_probes[32u * k + 10u] = f32(flags);
+    err_probes[32u * k + 12u] = dot(d, d);
+    err_probes[32u * k + 13u] = exact.x + exact.y + exact.z;
+    err_probes[32u * k + 14u] = select(0.0, 1.0, surf);
 }
 
 // The color of surface `hit` seen along camera ray `dir`, lit from the

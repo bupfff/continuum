@@ -19,7 +19,8 @@ use crate::{
     COMPUTE_VISIBILITY_BINDINGS, CacheOptions, CacheStats, Camera, CameraUniform,
     HW_EDGES_BINDINGS, HW_LAYERS_BINDINGS, HW_M13_CORNERS_BINDINGS, HW_VC_BAKE_INDIRECT_BINDINGS,
     HW_VC_BAKE_INDIRECT_MOVERS_BINDINGS, HW_VC_BAKE_SKY_BINDINGS, HW_VC_BAKE_SKY_MOVERS_BINDINGS,
-    HW_VC_BAKE_WIDE_BINDINGS, HW_VC_ERROR_SHARES_BINDINGS, HW_VC_SHADE_BINDINGS,
+    HW_VC_BAKE_WIDE_BINDINGS, HW_VC_ERROR_BOUNCE_BINDINGS, HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS,
+    HW_VC_ERROR_SHARES_BINDINGS, HW_VC_ERROR_SHARES_MOVERS_BINDINGS, HW_VC_SHADE_BINDINGS,
     HW_VC_SHADE_EDGES_BINDINGS, HW_VISIBILITY_BINDINGS, HW_VISIBILITY_BLEND_BINDINGS,
     HW_VISIBILITY_MOVERS_BINDINGS, InstancedScene, Light, LightGpu, M13_BIN_ARGS_BINDINGS,
     M13_BIN_RAYS_BINDINGS, M13_BINS_BINDINGS, M13_CORNERS_TILES_BINDINGS, M13_COVERAGE_BINDINGS,
@@ -1254,10 +1255,18 @@ impl InstancedRenderer {
         let all = (1u32 << lights) - 1;
         // Deforming geometry's lighting in turn (M12 gate 2): fit the
         // slices a catch-up takes to the re-bakes' measured cost.
-        let (budget, frame) = self.cache.as_ref().map_or((0, 0), |c| {
-            (c.state.deforming_budget(), c.state.frame_index())
+        let (budget, frame, dial) = self.cache.as_ref().map_or((0, 0, 0.0), |c| {
+            (
+                c.state.deforming_budget(),
+                c.state.frame_index(),
+                c.state.dial(),
+            )
         });
-        let most = (crate::vcache::DEFORMING_MAX_LAG / lights.max(1) as u32).max(1);
+        // While the error-first dial pushes (M30), a catch-up takes at most
+        // an eighth of the frames: it is counted in frames, and the dial's
+        // longer frames would stretch it.
+        let lag = crate::vcache::DEFORMING_MAX_LAG / if dial >= 0.5 { 8 } else { 1 };
+        let most = (lag / lights.max(1) as u32).max(1);
         if budget > 0
             && let Some(stats) = self.cache.as_ref().map(|c| c.state.stats())
             && let Some(&(_, slices)) = movers.updates.iter().find(|u| u.0 == stats.frame)
@@ -1815,17 +1824,40 @@ impl InstancedRenderer {
                 shading.clone(),
             ],
         };
-        // The error while flying, reported (M4 gate 13): probe pixels after
-        // shading, through ray queries (not with movers, whose own
-        // structure the sky's rays do not trace).
-        if cache.as_ref().is_some_and(|o| o.error_probes > 0)
+        // The error while flying, reported (M4 gate 13), and the error-first
+        // dial's estimate (M30): probe pixels after shading, through ray
+        // queries (with movers, through theirs too).
+        if cache
+            .as_ref()
+            .is_some_and(|o| o.error_probes > 0 || o.error_target > 0.0)
             && !pixel_cones
-            && hw.as_ref().is_some_and(|hw| hw.movers.is_none())
+            && let Some(hw) = hw.as_ref()
         {
-            passes.push((
-                kernel.entry("hw_vc_error_shares"),
-                HW_VC_ERROR_SHARES_BINDINGS.to_vec(),
-            ));
+            passes.push(if hw.movers.is_some() {
+                (
+                    kernel.entry("hw_vc_error_shares_movers"),
+                    HW_VC_ERROR_SHARES_MOVERS_BINDINGS.to_vec(),
+                )
+            } else {
+                (
+                    kernel.entry("hw_vc_error_shares"),
+                    HW_VC_ERROR_SHARES_BINDINGS.to_vec(),
+                )
+            });
+            // Bounce light at the probes' points (M30).
+            if cache.as_ref().is_some_and(|o| o.indirect) {
+                passes.push(if hw.movers.is_some() {
+                    (
+                        kernel.entry("hw_vc_error_bounce_movers"),
+                        HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS.to_vec(),
+                    )
+                } else {
+                    (
+                        kernel.entry("hw_vc_error_bounce"),
+                        HW_VC_ERROR_BOUNCE_BINDINGS.to_vec(),
+                    )
+                });
+            }
             passes.push((
                 kernel.entry("vc_error_probes"),
                 VC_ERROR_PROBES_BINDINGS.to_vec(),
@@ -1861,7 +1893,13 @@ impl InstancedRenderer {
             passes
                 .iter()
                 .map(|(_, bindings)| match bindings.as_slice() {
-                    b if b == HW_VC_ERROR_SHARES_BINDINGS => CameraDispatch::ProbeGroups,
+                    b if b == HW_VC_ERROR_SHARES_BINDINGS
+                        || b == HW_VC_ERROR_SHARES_MOVERS_BINDINGS
+                        || b == HW_VC_ERROR_BOUNCE_BINDINGS
+                        || b == HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS =>
+                    {
+                        CameraDispatch::ProbeGroups
+                    }
                     b if b == VC_ERROR_PROBES_BINDINGS => CameraDispatch::Probes,
                     b if b == VC_ARGS_EDGES_BINDINGS => CameraDispatch::One,
                     b if is_shade_edges(b) => CameraDispatch::Listed,
@@ -2872,10 +2910,10 @@ impl InstancedRenderer {
             // A workgroup per probe for the shares, an invocation per probe
             // for the shading.
             (CameraDispatch::ProbeGroups, Some(cache)) => {
-                pass.dispatch_workgroups(cache.state.probes(), 1, 1)
+                pass.dispatch_workgroups(cache.state.probes_now(), 1, 1)
             }
             (CameraDispatch::Probes, Some(cache)) => {
-                pass.dispatch_workgroups(cache.state.probes().div_ceil(64), 1, 1)
+                pass.dispatch_workgroups(cache.state.probes_now().div_ceil(64), 1, 1)
             }
             (CameraDispatch::Listed, Some(cache)) => {
                 pass.dispatch_workgroups_indirect(cache.state.buffer(66), 36)
@@ -3197,6 +3235,7 @@ impl InstancedRenderer {
         self.queue
             .write_buffer(&self.dims_buf, 0, bytemuck::bytes_of(&dims));
         if let Some(cache) = &mut self.cache {
+            cache.state.set_view(&camera);
             cache.state.add_wait(self.waited.take());
             cache
                 .state
@@ -3210,7 +3249,9 @@ impl InstancedRenderer {
         }
         self.apply_poses();
         self.apply_moves(&mut encoder);
+        let lagging = self.deforming_lag() > 0;
         if let Some(cache) = &mut self.cache {
+            cache.state.set_lagging(lagging);
             // Before the bake, which may count its work in the counters.
             cache.state.encode_clear(&mut encoder);
             let counts = cache.state.upload(
@@ -3478,6 +3519,7 @@ impl InstancedRenderer {
         let mut profile = FrameProfile::default();
         let start = Instant::now();
         if let Some(cache) = &mut self.cache {
+            cache.state.set_view(&camera);
             cache.state.begin_frame(&self.device, None);
         }
         profile.planning = start.elapsed();

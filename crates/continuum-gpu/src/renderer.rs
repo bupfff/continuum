@@ -554,6 +554,13 @@ impl Renderer {
         self.inner.cache_stats()
     }
 
+    /// Diagnostics: every frame's cache record, the frame being the index
+    /// plus one (the latest frames' shading counters not yet read back).
+    #[doc(hidden)]
+    pub fn cache_log(&self) -> &[CacheStats] {
+        self.inner.cache_log()
+    }
+
     /// Diagnostics: the cache's page table, the CPU's against the GPU's
     /// (entries held, entries that differ, a few of those).
     #[doc(hidden)]

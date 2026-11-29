@@ -98,6 +98,8 @@ pub struct Case {
     pub lobe: Option<bool>,
     /// `CacheOptions::request_split` instead of the default (M29 gate 1).
     pub request_split: Option<bool>,
+    /// `CacheOptions::error_target` instead of the default (M30 gate 1).
+    pub error_target: Option<f32>,
     /// Bounce light (`RendererOptions::bounce`) instead of the default.
     pub bounce_light: Option<bool>,
     /// `CacheOptions::far_rays` instead of the default (M23 gate 1).
@@ -186,6 +188,9 @@ impl Case {
         if let Some(r) = self.request_split {
             cache_options.request_split = r;
         }
+        if let Some(e) = self.error_target {
+            cache_options.error_target = e;
+        }
         if let Some(l) = self.lobe {
             cache_options.lobe_light = l;
             cache_options.dielectric_exact = l;
@@ -222,6 +227,14 @@ impl Case {
         // Development: `SC_NO_REST=1` without `CacheOptions::bounce_rest`.
         if std::env::var_os("SC_NO_REST").is_some() {
             cache_options.bounce_rest = false;
+        }
+        // Development: `SC_DEFORMING_BUDGET=<n>` for
+        // `CacheOptions::deforming_budget`.
+        if let Some(b) = std::env::var("SC_DEFORMING_BUDGET")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            cache_options.deforming_budget = b;
         }
         // Development: `SC_NO_SPLIT=1` without `CacheOptions::request_split`.
         if std::env::var_os("SC_NO_SPLIT").is_some() {
@@ -383,6 +396,7 @@ pub fn gltf_case(
         area_spread: None,
         lobe: None,
         request_split: None,
+        error_target: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Gltf {
@@ -441,6 +455,7 @@ pub fn field_case() -> Case {
         area_spread: None,
         lobe: None,
         request_split: None,
+        error_target: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Field {
@@ -513,6 +528,7 @@ pub fn room_case(with_movers: bool) -> Case {
         area_spread: None,
         lobe: None,
         request_split: None,
+        error_target: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Room,
@@ -1407,6 +1423,202 @@ pub fn speed_pair_passes(
             after: Vec::new(),
             after_small: Vec::new(),
             settled_small: Vec::new(),
+        }
+    })
+}
+
+/// A checked frame's seconds since the stop, frame and image ([`dial_pair`]).
+type Kept = (f64, u32, Vec<[f32; 3]>);
+
+/// One side of [`dial_pair`] (M30 gate 1).
+pub struct DialSide {
+    pub under_1: Option<f64>,
+    pub settled: Option<f64>,
+    /// The settled frames' median and 90th percentile (ms).
+    pub frame: (f64, f64),
+    /// The moving frames' median and 99th percentile (ms).
+    pub motion: (f64, f64),
+    /// The frames while settling again after the motion: median and 99th
+    /// percentile (ms).
+    pub after: (f64, f64),
+    pub resettled: Option<f64>,
+    /// Clamped relative RMSE against its settled image at the stop and at
+    /// the first frame 2 s (its own frames' time) after it.
+    pub at_stop: f64,
+    pub at_2s: f64,
+    /// Checked frames after the stop (with the dial): its own seconds since
+    /// the stop, the measured relative RMSE against its settled image
+    /// (clamped as the scorecard's, then unclamped), the reported estimate
+    /// and bound, the probes on unsettled pages, and the dial's push.
+    pub checks: Vec<(f64, f64, f64, f32, f32, u32, f32)>,
+    /// Its settled image after the motion.
+    pub settled_image: Vec<[f32; 3]>,
+}
+
+/// The error-first dial's gate run for one scene (M30 gate 1): `a` and `b`
+/// side by side as [`speed_pair`] (warm-up capped at `cap` s, six
+/// alternated blocks of ten settled frames, the motion alternated frame by
+/// frame, then settling again alternated, capped at half of `cap`). After
+/// the motion stops, `b`'s frames are checked at the stop and every 0.1 s
+/// of its own frames' time until settled or `check_s`: each image, and later
+/// its frame's estimate and bound once read back, against its settled
+/// image.
+pub fn dial_pair(a: &Case, b: &Case, cap: f64, check_s: f64) -> [DialSide; 2] {
+    let cases = [a, b];
+    let mut sides = [Side::new(a), Side::new(b)];
+    settle_pair(&mut sides, a.camera, cap);
+    let (under_1, settled) = (
+        [sides[0].under_1, sides[1].under_1],
+        [sides[0].settled, sides[1].settled],
+    );
+    let mut still = [Vec::new(), Vec::new()];
+    for _ in 0..6 {
+        for (k, s) in sides.iter_mut().enumerate() {
+            for _ in 0..10 {
+                still[k].push(s.frame(cases[k], cases[k].camera, None));
+            }
+        }
+    }
+    let mut moving = [Vec::new(), Vec::new()];
+    for f in 1..=MOTION_FRAMES {
+        let x = f as f32 / MOTION_FRAMES as f32;
+        for (k, s) in sides.iter_mut().enumerate() {
+            let camera = cases[k].camera_at(x * x * (3.0 - 2.0 * x));
+            moving[k].push(s.frame(cases[k], camera, Some(f as f32 / 60.0)));
+        }
+    }
+    let stopped = a.camera_at(1.0);
+    // Images kept: (seconds since the stop, frame, image); the 2 s mark's.
+    let mut kept: [Vec<Kept>; 2] = [Vec::new(), Vec::new()];
+    let mut mark_2s: [Option<Vec<[f32; 3]>>; 2] = [None, None];
+    let last_frame = |r: &Renderer| r.cache_log().last().map_or(0, |s| s.frame);
+    for (k, s) in sides.iter_mut().enumerate() {
+        s.stamps.clear();
+        s.settled = None;
+        s.under_1 = None;
+        let image = s.r.read_colors();
+        kept[k].push((0.0, last_frame(&s.r), image));
+    }
+    let mut after = [Vec::new(), Vec::new()];
+    let half = 0.5 * cap;
+    loop {
+        let mut busy = false;
+        for (k, s) in sides.iter_mut().enumerate() {
+            if s.settled.is_some() || s.stamps.last().copied().unwrap_or(0.0) > half {
+                continue;
+            }
+            let before = s.stamps.last().copied().unwrap_or(0.0);
+            s.settle_step(stopped);
+            busy = true;
+            let t = s.stamps.last().copied().unwrap_or(0.0);
+            after[k].push(1e3 * (t - before));
+            // Development: `M30_TRACE=1` prints each side's latest record
+            // every tenth frame after the stop.
+            if std::env::var_os("M30_TRACE").is_some() && s.stamps.len() % 10 == 1 {
+                let st = s.r.stats().unwrap_or_default();
+                eprintln!(
+                    "side {k} {t:.2} s ({:.1} ms): requests {} baked {} rebaked {} sky {} bounce {} deferred {} stale {} budget {} spent {} dial {:.2} lag {} settle est {:.2}% unsettled {}",
+                    1e3 * (t - before),
+                    st.requests,
+                    st.pages_baked,
+                    st.rebaked_pages,
+                    st.sky_rebaked,
+                    st.indirect_samples,
+                    st.deferred,
+                    st.stale_pass,
+                    st.budget,
+                    st.spent,
+                    st.dial,
+                    s.r.deforming_lag(),
+                    100.0 * st.settle_estimate,
+                    st.settle_probes
+                );
+            }
+            let next = 0.1 * kept[k].len() as f64;
+            if k == 1 && t >= next - 1e-9 && next <= check_s + 1e-9 {
+                let image = s.r.read_colors();
+                kept[k].push((t, last_frame(&s.r), image));
+            }
+            if mark_2s[k].is_none() && t >= 2.0 {
+                mark_2s[k] = Some(s.r.read_colors());
+            }
+        }
+        if !busy {
+            break;
+        }
+    }
+    // A side that settled before 2 s shows its settled image there.
+    std::array::from_fn(|k| {
+        let s = &mut sides[k];
+        let settled_image = s.r.read_colors();
+        let at_2s = mark_2s[k]
+            .as_ref()
+            .map_or(0.0, |i| clamped_rmse(i, &settled_image));
+        // Development: `M30_SAVE=1` saves the stop's image and the settled
+        // one, and their difference ×10 (out/scorecard).
+        if std::env::var_os("M30_SAVE").is_some() {
+            let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("out/scorecard");
+            let m = settled_image
+                .iter()
+                .flatten()
+                .map(|&x| x as f64)
+                .sum::<f64>()
+                / (3 * settled_image.len()) as f64;
+            let e = (0.18 / m) as f32;
+            save(
+                &kept[k][0].2,
+                (W, H),
+                e,
+                &out.join(format!("m30.{k}.stop.png")),
+            );
+            save(
+                &settled_image,
+                (W, H),
+                e,
+                &out.join(format!("m30.{k}.settled.png")),
+            );
+            let diff: Vec<[f32; 3]> = kept[k][0]
+                .2
+                .iter()
+                .zip(&settled_image)
+                .map(|(a, b)| [0, 1, 2].map(|c| 10.0 * (a[c] - b[c]).abs()))
+                .collect();
+            save(&diff, (W, H), e, &out.join(format!("m30.{k}.diff.png")));
+        }
+        let log = s.r.cache_log();
+        let checks = if k == 1 {
+            kept[k]
+                .iter()
+                .map(|(t, f, image)| {
+                    let st = log
+                        .get((*f as usize).wrapping_sub(1))
+                        .copied()
+                        .unwrap_or_default();
+                    (
+                        *t,
+                        clamped_rmse(image, &settled_image),
+                        relative_rmse(image, &settled_image),
+                        st.settle_estimate,
+                        st.settle_bound,
+                        st.settle_probes,
+                        st.dial,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        DialSide {
+            under_1: under_1[k].map(|(_, t)| t),
+            settled: settled[k].map(|(_, t)| t),
+            frame: median_p(&still[k], 0.9),
+            motion: median_p(&moving[k], 0.99),
+            after: median_p(&after[k], 0.99),
+            resettled: s.settled.map(|(_, t)| t),
+            at_stop: clamped_rmse(&kept[k][0].2, &settled_image),
+            at_2s,
+            checks,
+            settled_image,
         }
     })
 }

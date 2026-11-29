@@ -889,6 +889,9 @@ const HW_ENTRY_POINTS: &[&str] = &[
     "hw_vc_bake_sky",
     "hw_vc_bake_wide",
     "hw_vc_error_shares",
+    "hw_vc_error_shares_movers",
+    "hw_vc_error_bounce",
+    "hw_vc_error_bounce_movers",
     "hw_aa_list",
     "hw_aa_args",
     "hw_aa",
@@ -1042,8 +1045,19 @@ pub(crate) const HW_VC_BAKE_WIDE_BINDINGS: &[u32] =
 /// structure, 32), then its shading with them (the cache's shading
 /// bindings and the probes, 84).
 pub(crate) const HW_VC_ERROR_SHARES_BINDINGS: &[u32] = &[2, 3, 6, 24, 30, 31, 32, 41, 52, 84];
+/// The same with movers (M30): their structure too.
+pub(crate) const HW_VC_ERROR_SHARES_MOVERS_BINDINGS: &[u32] =
+    &[2, 3, 6, 24, 30, 31, 32, 41, 52, 59, 84];
 pub(crate) const VC_ERROR_PROBES_BINDINGS: &[u32] = &[
-    79, 0, 2, 3, 6, 7, 8, 23, 24, 30, 31, 33, 35, 36, 37, 40, 41, 52, 55, 56, 57, 58, 62, 76, 84,
+    79, 0, 2, 3, 6, 7, 8, 23, 24, 30, 31, 33, 35, 36, 37, 40, 41, 52, 55, 56, 57, 58, 62, 73, 76,
+    84,
+];
+/// Bounce light at the probes' points (M30), without and with movers.
+pub(crate) const HW_VC_ERROR_BOUNCE_BINDINGS: &[u32] = &[
+    0, 2, 3, 6, 8, 23, 24, 30, 31, 32, 33, 35, 36, 37, 41, 52, 55, 56, 57, 58, 73, 84,
+];
+pub(crate) const HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS: &[u32] = &[
+    0, 2, 3, 6, 8, 23, 24, 30, 31, 32, 33, 35, 36, 37, 41, 52, 55, 56, 57, 58, 59, 73, 84,
 ];
 /// Bounce light's samples (M10 gate 1).
 pub(crate) const VC_BAKE_INDIRECT_BINDINGS: &[u32] = &[

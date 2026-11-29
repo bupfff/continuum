@@ -125,7 +125,14 @@ const MISSING_CAP: u32 = 1 << 14;
 /// summed over channels (12), the exact value summed over channels (13) and
 /// 1 on a surface (14).
 const MAX_PROBES: u32 = 4096;
-const PROBE_BYTES: u64 = 64;
+/// The error-first dial (M30): how many times `bake_budget` the bake
+/// budget's cap rises to at full push, its probes when the caller gives
+/// none, and the read-back frames with nothing pending before the probes
+/// stop.
+const DIAL_BUDGET: u32 = 8;
+const DIAL_PROBES: u32 = 512;
+const QUIET_FRAMES: usize = 8;
+const PROBE_BYTES: u64 = 128;
 /// Flags a missing list's slot as a bounce sample's want (the shader's
 /// `BOUNCE_WANT`, M14 gate 8).
 const BOUNCE_WANT: u32 = 0x8000_0000;
@@ -484,6 +491,22 @@ pub struct CacheOptions {
     /// estimate the image's relative RMSE from exact lighting. Needs
     /// hardware ray queries (the sky's share); bounce light is not probed.
     pub error_probes: u32,
+    /// The error-first dial (M30; 0, the default: off): the relative RMSE
+    /// of the shown image from the same view settled that the bake aims
+    /// for. Probes (`error_probes`, 512 if 0) estimate that error
+    /// ([`CacheStats::settle_estimate`], [`CacheStats::settle_bound`]):
+    /// a probe whose pixel shows the page it will show settled counts none;
+    /// any other counts the difference between what it shows and its
+    /// lights' and sky's light at its own point. While the bound is above
+    /// this, the frame target, the frame budget and the bake budget's cap
+    /// rise toward `error_frame_ms` (the cap to `DIAL_BUDGET` times
+    /// `bake_budget`); once under, they return. While the cache has
+    /// nothing pending, the probes do not run. Needs hardware ray queries;
+    /// bounce light's own error is not probed.
+    pub error_target: f32,
+    /// With `error_target`: the frame period the dial may raise frames to,
+    /// in milliseconds (50 by default).
+    pub error_frame_ms: f32,
     /// Experiments only: glossy reflection rays for materials (M10 gate 2;
     /// on by default).
     #[doc(hidden)]
@@ -519,6 +542,21 @@ pub struct CacheOptions {
     /// interpolated as it is (as before).
     #[doc(hidden)]
     pub light_ratio: bool,
+}
+
+/// Over probes' squared differences `d` (summed over channels) and exact
+/// values `s` (summed over channels): the relative RMSE's estimate and a
+/// one-sided 95% upper bound (the mean squared difference plus 1.645
+/// standard errors), as M4 gate 13.
+fn probe_error(d: &[f64], s: &[f64]) -> (f32, f32) {
+    let n = d.len().max(1) as f64;
+    let dm = d.iter().sum::<f64>() / n;
+    let sm = (s.iter().sum::<f64>() / n).max(1e-30);
+    let var = d.iter().map(|x| (x - dm).powi(2)).sum::<f64>() / (n - 1.0).max(1.0);
+    (
+        ((3.0 * dm).sqrt() / sm) as f32,
+        ((3.0 * (dm + 1.645 * (var / n).sqrt())).sqrt() / sm) as f32,
+    )
 }
 
 impl Default for CacheOptions {
@@ -571,6 +609,8 @@ impl Default for CacheOptions {
             aa_rays: 1.0,
             fog: None,
             error_probes: 0,
+            error_target: 0.0,
+            error_frame_ms: 50.0,
             glossy_rays: true,
             hardware_shading: true,
             self_spacing: 0.01,
@@ -680,6 +720,22 @@ pub struct CacheStats {
     /// Of the probes, those on a surface (the rest see the sky or a light,
     /// shown exactly).
     pub error_probes: u32,
+    /// With [`CacheOptions::error_target`] (M30): an estimate of the
+    /// frame's relative RMSE from the same view settled, from the probes on
+    /// pixels whose page is not yet final (0 when the probes did not run:
+    /// nothing was pending).
+    pub settle_estimate: f32,
+    /// A one-sided 95% upper bound on that error, as `error_bound`.
+    pub settle_bound: f32,
+    /// Of the probes on a surface, those whose page was not yet final.
+    pub settle_probes: u32,
+    /// Whether the frame ran the probes.
+    pub probed: bool,
+    /// Whether deforming objects' lighting was catching up (M30).
+    pub lagging: bool,
+    /// The dial's push as the frame was planned (0: the caller's frame
+    /// target and budgets; 1: `error_frame_ms` and the raised cap).
+    pub dial: f32,
     /// Movers under a sky (M9 gate 3): slots listed for a sky re-bake.
     pub sky_listed: u32,
     /// Pages read in the frame before that movers' sky charges touched.
@@ -1325,6 +1381,15 @@ pub(crate) struct VirtualCache {
     lit_bounce: Vec<(u32, u32)>,
     lit_pins: Vec<u32>,
     sky_rebaked: u32,
+    /// The error-first dial (M30): per slot the last frame a bake was
+    /// listed for it; the dial's push (0 to 1); the camera as last given
+    /// and the frame it last changed; whether this frame runs the probes.
+    slot_baked: Vec<u32>,
+    dial: f32,
+    view: [u32; 7],
+    view_frame: u32,
+    probing: bool,
+    lagging: bool,
     /// Stable indices of objects that have moved (for the sky ledger).
     mover_ids: HashMap<u32, u32>,
     /// Movers under a sky: slots whose sky to re-bake, each with the frame
@@ -1464,6 +1529,10 @@ impl VirtualCache {
         lighting: Option<&crate::stream::LightingLayout>,
     ) -> Self {
         let mut options = options;
+        // The error-first dial needs probes (M30).
+        if options.error_target > 0.0 && options.error_probes == 0 {
+            options.error_probes = DIAL_PROBES;
+        }
         // Bounces 0: two without a sky or environment, one under one.
         if options.bounces == 0 {
             options.bounces = if sky { 1 } else { 2 };
@@ -1573,7 +1642,7 @@ impl VirtualCache {
             })
         };
         let copy_dst = wgpu::BufferUsages::COPY_DST;
-        let budget = options.bake_budget.max(PAGE_TEXELS) as u64;
+        let budget = Self::budget_most(&options).max(PAGE_TEXELS) as u64;
         let table = PageTable::new(table_len);
         let buffers = vec![
             (
@@ -1927,6 +1996,12 @@ impl VirtualCache {
             aa: false,
             fog_key: None,
             sky_rebaked: 0,
+            slot_baked: vec![0; options.pages as usize],
+            dial: 0.0,
+            view: [0; 7],
+            view_frame: 0,
+            probing: false,
+            lagging: false,
             mover_ids: HashMap::new(),
             append_pages,
             alloc_frame: vec![0; options.pages as usize],
@@ -2101,9 +2176,113 @@ impl VirtualCache {
             .collect();
     }
 
-    /// Probe pixels a frame (M4 gate 13; 0: off).
+    /// Probe pixels a frame (M4 gate 13; 0: off): what the buffers hold.
     pub(crate) fn probes(&self) -> u32 {
         self.options.error_probes.min(MAX_PROBES)
+    }
+
+    /// Probe pixels this frame: none while the error-first dial finds
+    /// nothing pending (M30).
+    pub(crate) fn probes_now(&self) -> u32 {
+        if self.probing { self.probes() } else { 0 }
+    }
+
+    /// The most the bake budget may reach: `bake_budget`, or with the
+    /// error-first dial `DIAL_BUDGET` times it (M30).
+    fn budget_most(options: &CacheOptions) -> u32 {
+        if options.error_target > 0.0 {
+            options.bake_budget.saturating_mul(DIAL_BUDGET)
+        } else {
+            options.bake_budget
+        }
+    }
+
+    /// The bake budget's cap with the dial's push (M30).
+    fn bake_cap(&self) -> f32 {
+        let base = self.options.bake_budget as f32;
+        base + (Self::budget_most(&self.options) as f32 - base) * self.dial
+    }
+
+    /// A limit in milliseconds with the dial's push toward
+    /// `error_frame_ms` (0 stays 0: no limit).
+    fn dialed_ms(&self, ms: f32) -> f32 {
+        if ms <= 0.0 {
+            return ms;
+        }
+        ms + (self.options.error_frame_ms.max(ms) - ms) * self.dial
+    }
+
+    /// Whether deforming objects' lighting is catching up this frame (M30:
+    /// pages in their shadows may change though nothing marks them).
+    pub(crate) fn set_lagging(&mut self, lagging: bool) {
+        self.lagging = lagging;
+    }
+
+    /// The frame's camera, before `begin_frame` (M30: the error-first
+    /// dial's probes run while it changes).
+    pub(crate) fn set_view(&mut self, camera: &crate::Camera) {
+        let key = [
+            camera.eye.x.to_bits(),
+            camera.eye.y.to_bits(),
+            camera.eye.z.to_bits(),
+            camera.target.x.to_bits(),
+            camera.target.y.to_bits(),
+            camera.target.z.to_bits(),
+            camera.vertical_fov_degrees.to_bits(),
+        ];
+        if key != self.view {
+            self.view = key;
+            self.view_frame = self.frame;
+        }
+    }
+
+    /// Whether the error-first dial's probes run this frame (M30): always
+    /// without the dial; with it, unless the last `QUIET_FRAMES` frames
+    /// read back asked for and baked nothing, the frames since planned no
+    /// bake, nothing waits in a queue, nothing moved and the camera held
+    /// still. Then the shown image is the settled one.
+    fn wants_probes(&self) -> bool {
+        if self.probes() == 0 {
+            return false;
+        }
+        if self.options.error_target <= 0.0 {
+            return true;
+        }
+        let latest = self.latest as usize;
+        let quiet = latest >= QUIET_FRAMES
+            && self.view_frame + (QUIET_FRAMES as u32) < self.frame
+            && self.log[latest - QUIET_FRAMES..latest].iter().all(|s| {
+                s.requests == 0
+                    && s.pages_baked == 0
+                    && s.rebaked_pages == 0
+                    && s.sky_rebaked == 0
+                    && s.indirect_samples == 0
+            })
+            && self.log[latest..]
+                .iter()
+                .all(|s| s.pages_baked == 0 && s.indirect_samples == 0 && !s.stale_pass)
+            && self.bake_list.is_empty()
+            && self.indirect_jobs.is_empty()
+            && self.moved.is_empty()
+            && !self.lagging
+            && !self.deferred
+            && self.retry.is_empty()
+            && self.bounce_queue.is_empty()
+            && self.sky_due.is_empty()
+            && self.lit_waiting.is_empty();
+        !quiet
+    }
+
+    /// Whether slot `slot`'s page as shown in frame `frame` may still
+    /// change (M30): a bake listed for it since, or one waiting in a queue.
+    fn slot_pending(&self, slot: u32, frame: u32) -> bool {
+        self.slot_baked
+            .get(slot as usize)
+            .is_none_or(|&f| f > frame)
+            || self.retrying.contains(&slot)
+            || self.bounce_queued.contains(&slot)
+            || self.sky_due.contains_key(&slot)
+            || self.lit_waiting.contains_key(&slot)
     }
 
     /// Where the probes start in a readback buffer of `tiles` request tiles.
@@ -2134,6 +2313,11 @@ impl VirtualCache {
     /// gate 2).
     pub(crate) fn deforming_budget(&self) -> u32 {
         self.options.deforming_budget
+    }
+
+    /// The error-first dial's push (M30; 0 without it).
+    pub(crate) fn dial(&self) -> f32 {
+        self.dial
     }
 
     pub(crate) fn frame_index(&self) -> u32 {
@@ -2334,6 +2518,7 @@ impl VirtualCache {
         }
         let tile = self.options.request_tile;
         let pixel_angle = 2.0 * (vertical_fov_degrees.to_radians() * 0.5).tan() / height as f32;
+        self.probing = self.wants_probes();
         let params = VcParams {
             counts: [
                 self.table.entries.len() as u32 - 1,
@@ -2387,9 +2572,12 @@ impl VirtualCache {
             extra: [
                 (self.options.indirect && self.options.emission_bounce) as u32
                     | (self.options.direct_rays / 16).min(255) << 8
-                    | (self.options.request_split as u32) << 16,
+                    | (self.options.request_split as u32) << 16
+                    // Deferred pages re-baked a frame, times this while
+                    // the error-first dial pushes (M30).
+                    | (if self.dial >= 0.5 { DIAL_BUDGET } else { 1 }) << 24,
                 self.extra_y(),
-                self.probes(),
+                self.probes_now(),
                 self.options.aa_rays.max(0.0).to_bits(),
             ],
             bounce: [
@@ -2403,8 +2591,14 @@ impl VirtualCache {
             }),
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        for e in &self.bake_list {
+            self.slot_baked[e[3] as usize] = self.frame;
+        }
         self.log.push(CacheStats {
             frame: self.frame,
+            probed: self.probing,
+            lagging: self.lagging,
+            dial: self.dial,
             pages_baked: self.bake_list.len() as u32,
             texels_baked: self.texels,
             sky_samples: self.sky_samples.len() as u32,
@@ -2602,6 +2796,9 @@ impl VirtualCache {
     /// texel and light, as the frame's plan would, with no table updates
     /// and no sky samples. Returns the bake's counts.
     pub(crate) fn upload_rebake(&mut self, queue: &wgpu::Queue, slots: &[u32]) -> [u32; 6] {
+        for &slot in slots {
+            self.slot_baked[slot as usize] = self.frame;
+        }
         let mut list = Vec::new();
         let mut bounds = Vec::new();
         let mut jobs = Vec::new();
@@ -2677,6 +2874,9 @@ impl VirtualCache {
     /// (as retries, job kind 5), reading the direct light the cache holds
     /// now; the counts for `encode_bake`.
     pub(crate) fn upload_rebake_bounce(&mut self, queue: &wgpu::Queue, slots: &[u32]) -> [u32; 6] {
+        for &slot in slots {
+            self.slot_baked[slot as usize] = self.frame;
+        }
         let mut list = Vec::new();
         let mut bounds = Vec::new();
         self.bounce_pass = None;
@@ -2977,13 +3177,13 @@ impl VirtualCache {
                 );
             }
         }
-        if self.probes() > 0 {
+        if self.probes_now() > 0 {
             encoder.copy_buffer_to_buffer(
                 self.buffer(84),
                 0,
                 &r.buffer,
                 Self::probes_at(r.tiles as u64),
-                self.probes() as u64 * PROBE_BYTES,
+                self.probes_now() as u64 * PROBE_BYTES,
             );
         }
         self.used_requested = self.frame.is_multiple_of(32) && self.used_pending.is_none();
@@ -3075,13 +3275,32 @@ impl VirtualCache {
         if self.overflowed.take().is_some() {
             self.evict_marked(device);
         }
-        let target = self.options.frame_target_ms;
+        // The error-first dial (M30): pushed while the latest read-back
+        // frame's bound on its error from settled exceeds the target,
+        // relaxed (more slowly) once it does not.
+        if self.options.error_target > 0.0 {
+            let bound = self
+                .log
+                .get((self.latest as usize).wrapping_sub(1))
+                .map_or(0.0, |s| s.settle_bound);
+            self.dial = if bound > self.options.error_target {
+                (self.dial + 0.25).min(1.0)
+            } else {
+                (self.dial - 0.125).max(0.0)
+            };
+        }
+        let cap_most = self.bake_cap();
+        let target = self.dialed_ms(self.options.frame_target_ms);
+        // A fixed budget (no frame target) takes the dial's cap whole.
+        if self.options.error_target > 0.0 && target <= 0.0 {
+            self.budget = cap_most;
+        }
         // What a frame takes with the bake at its floor (M22 gate 5): while
         // rendering alone overruns a limit (pages missing, say), shrinking
         // the bake cannot bring frames within it, and starving the bake
         // keeps pages missing; frames may then take a quarter more than
         // that.
-        let floor = MIN_BUDGET.min(self.options.bake_budget as f32);
+        let floor = MIN_BUDGET.min(cap_most);
         if target > 0.0
             && let Some(p) = period
         {
@@ -3120,10 +3339,8 @@ impl VirtualCache {
                     0.8
                 };
                 // Re-baking for movers comes out of the same time.
-                self.budget = ((self.model.budget(target) - self.appended) * dither).clamp(
-                    MIN_BUDGET.min(self.options.bake_budget as f32),
-                    self.options.bake_budget as f32,
-                );
+                self.budget = ((self.model.budget(target) - self.appended) * dither)
+                    .clamp(MIN_BUDGET.min(cap_most), cap_most);
             }
         } else if target > 0.0
             && let Some(period) = period
@@ -3136,13 +3353,10 @@ impl VirtualCache {
             } else if period < target {
                 self.budget *= 1.1;
             }
-            self.budget = self.budget.clamp(
-                MIN_BUDGET.min(self.options.bake_budget as f32),
-                self.options.bake_budget as f32,
-            );
+            self.budget = self.budget.clamp(MIN_BUDGET.min(cap_most), cap_most);
         }
         // The frame period's cap (M14 gate 9), with a frame target only.
-        let budget_ms = self.options.frame_budget_ms;
+        let budget_ms = self.dialed_ms(self.options.frame_budget_ms);
         if budget_ms > 0.0
             && target > 0.0
             && let Some(period) = period
@@ -3152,7 +3366,9 @@ impl VirtualCache {
             if period > budget_ms {
                 self.cap = (self.budget.min(self.cap) * budget_ms / period).max(floor);
             } else if period < 0.85 * budget_ms {
-                self.cap = (self.cap * 1.05).min(self.options.bake_budget as f32);
+                // Faster while the dial pushes.
+                let grow = if self.dial > 0.0 { 1.25 } else { 1.05 };
+                self.cap = (self.cap * grow).min(cap_most);
             }
             self.budget = self.budget.min(self.cap);
         }
@@ -3334,19 +3550,22 @@ impl VirtualCache {
         record.edge_pixels = counters[15];
         // The error while flying (M4 gate 13): over the probes, the mean
         // squared difference and mean exact value give the relative RMSE.
-        let probes = self.options.error_probes.min(MAX_PROBES) as usize;
+        let probes = if record.probed {
+            self.options.error_probes.min(MAX_PROBES) as usize
+        } else {
+            0
+        };
+        let mut probe_words: Vec<[f32; 32]> = Vec::new();
         if probes > 0 {
             let at = Self::probes_at(tiles as u64) as usize;
             let p: &[f32] = bytemuck::cast_slice(&raw[at..at + probes * PROBE_BYTES as usize]);
-            let n = probes as f64;
-            let (d, s): (Vec<f64>, Vec<f64>) =
-                p.chunks(16).map(|q| (q[12] as f64, q[13] as f64)).unzip();
-            let dm = d.iter().sum::<f64>() / n;
-            let sm = (s.iter().sum::<f64>() / n).max(1e-30);
-            let var = d.iter().map(|x| (x - dm).powi(2)).sum::<f64>() / (n - 1.0).max(1.0);
-            record.error_estimate = ((3.0 * dm).sqrt() / sm) as f32;
-            record.error_bound = ((3.0 * (dm + 1.645 * (var / n).sqrt())).sqrt() / sm) as f32;
-            record.error_probes = p.chunks(16).filter(|q| q[14] > 0.0).count() as u32;
+            probe_words.extend(p.as_chunks::<32>().0.iter().copied());
+            let d: Vec<f64> = probe_words.iter().map(|q| q[12] as f64).collect();
+            let s: Vec<f64> = probe_words.iter().map(|q| q[13] as f64).collect();
+            let (e, b) = probe_error(&d, &s);
+            record.error_estimate = e;
+            record.error_bound = b;
+            record.error_probes = probe_words.iter().filter(|q| q[14] > 0.0).count() as u32;
         }
         self.appended = 0.8 * self.appended + 0.2 * appended as f32;
         self.evict_invalid(&invalid, frame);
@@ -3432,6 +3651,44 @@ impl VirtualCache {
                 *entry = (k, Vec::new(), frame);
             }
             entry.1 = needs;
+        }
+        // The error-first dial's estimate (M30): the error from settled
+        // counts only probes whose page may still change (not found, not at
+        // the wanted mip, its sky a guess, marked stale or deferred, without
+        // its bounce samples, a bake listed for it since or waiting). While deforming objects' lighting
+        // catches up, any page may.
+        if !probe_words.is_empty() && self.options.error_target > 0.0 {
+            let stale = self.log[frame as usize - 1..].iter().any(|s| s.lagging) || self.lagging;
+            let mut unsettled = 0;
+            let d: Vec<f64> = probe_words
+                .iter()
+                .map(|q| {
+                    if q[14] <= 0.0 {
+                        return 0.0;
+                    }
+                    let flags = q[10] as u32;
+                    let settled = !stale
+                        && flags & 1 != 0
+                        && flags & 2 == 0
+                        && flags & 4 != 0
+                        && flags & 8 == 0
+                        && flags & 16 == 0
+                        && q[9] >= 0.0
+                        && !self.slot_pending(q[9] as u32, frame);
+                    if settled {
+                        0.0
+                    } else {
+                        unsettled += 1;
+                        q[12] as f64
+                    }
+                })
+                .collect();
+            let s: Vec<f64> = probe_words.iter().map(|q| q[13] as f64).collect();
+            let (e, b) = probe_error(&d, &s);
+            let record = &mut self.log[frame as usize - 1];
+            record.settle_estimate = e;
+            record.settle_bound = b;
+            record.settle_probes = unsettled;
         }
         self.latest = self.latest.max(frame);
         requests

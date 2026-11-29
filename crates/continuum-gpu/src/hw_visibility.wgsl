@@ -1886,74 +1886,73 @@ fn hw_segment_open(p: vec3<f32>, w: vec3<f32>, t: f32) -> bool {
 // weight (17 values a lane).
 var<workgroup> err_red: array<f32, 1088>;
 
-// One workgroup per probe pixel, before `vc_error_probes`: each light's
-// shadowed share (the first eight) and the sky's at the pixel's own point,
-// into the probe's words 0–8, by hardware rays spread over the lanes. A
-// light's share is the visible part of its irradiance over 64 points (an
-// 8×8 grid on a rectangle, or across a sphere's disk), one ray each; the
-// sky's is `hw_vc_bake_sky`'s (the projected solid angle of the hemicube's
-// 192 bins whose ray meets nothing), three bins a lane. One where the light
-// is below the horizon, as the bake.
-@compute @workgroup_size(64)
-fn hw_vc_error_shares(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    lane = li;
-    let k = wg.x;
+// A probe pixel's surface point (offset off it) and normal, and whether it
+// is listed and on a surface.
+struct ErrProbe {
+    surf: bool,
+    p: vec3<f32>,
+    n: vec3<f32>,
+    mesh: u32,
+};
+
+fn err_probe(k: u32) -> ErrProbe {
+    var out: ErrProbe;
     let listed = k < vc.extra.z;
     let gp = err_probe_pixel(k);
-    let w = u32(camera.params.x);
-    let pixel = gp.y * w + gp.x;
+    let pixel = gp.y * u32(camera.params.x) + gp.x;
     let dir = camera_dir(gp);
     let hit = recorded_hit(pixel, dir);
-    let surf = listed && hit.mesh != NONE && vis[pixel].w == 0u;
+    out.surf = listed && hit.mesh != NONE && vis[pixel].w == 0u;
+    out.mesh = hit.mesh;
     let surface = camera.eye.xyz + dir * hit.distance;
-    let p = surface + hit.normal * surface_offset(hit.distance);
-    var n = vec3<f32>(0.0, 0.0, 1.0);
-    if (surf) { n = shading_normal(hit.mesh, hit.tri, surface, -dir); }
-    let count = min(arrayLength(&lights), 8u);
-    for (var i = 0u; i < 17u; i++) { err_red[17u * li + i] = 0.0; }
-    if (surf) {
-        let gu = (f32(li % 8u) + 0.5) / 8.0;
-        let gv = (f32(li / 8u) + 0.5) / 8.0;
-        for (var l = 0u; l < count; l++) {
-            let r = lights[l];
-            var y = r.corner.xyz + r.edge_u.xyz * gu + r.edge_v.xyz * gv;
-            var facing = 1.0;
-            if (is_sphere(r)) {
-                // Across the disk the sphere shows the point (a square grid
-                // mapped to the disk).
-                let c = r.corner.xyz;
-                let to = normalize(c - p);
-                let helper = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(to.z) < 0.9);
-                let a = normalize(cross(helper, to));
-                let b = cross(to, a);
-                let q = vec2<f32>(gu, gv) * 2.0 - vec2<f32>(1.0);
-                let ang = 6.2831853 * gv;
-                y = c + (a * cos(ang) + b * sin(ang)) * (r.edge_u.x * sqrt(gu));
-                facing = 1.0 + 0.0 * q.x;
-            } else {
-                facing = abs(dot(normalize(cross(r.edge_u.xyz, r.edge_v.xyz)), normalize(y - p)));
-            }
-            let to_y = y - p;
-            let t = length(to_y);
-            let wy = to_y / max(t, 1e-20);
-            let g = max(dot(n, wy), 0.0) * facing / max(t * t, 1e-20);
-            if (g > 0.0) {
-                err_red[17u * li + 2u * l + 1u] = g;
-                if (hw_segment_open(p, wy, t * (1.0 - 1e-4))) { err_red[17u * li + 2u * l] = g; }
-            }
-        }
-        if (vc.sky.y == 1u) {
-            var sky = 0.0;
-            for (var q = 0u; q < 3u; q++) {
-                let b = li + 64u * q;
-                let d = normalize(bin_world(n, bin_local(b, IND_R)));
-                if (d.z > 0.0 && hw_sky_open(p, d)) { sky += hemicube_weight(b); }
-            }
-            err_red[17u * li + 16u] = sky;
-        }
+    out.p = surface + hit.normal * surface_offset(hit.distance);
+    out.n = vec3<f32>(0.0, 0.0, 1.0);
+    if (out.surf) { out.n = shading_normal(hit.mesh, hit.tri, surface, -dir); }
+    return out;
+}
+
+// Lane `li`'s point on light `l` seen from `p` (normal `n`): the unit
+// direction to it (xyz), its distance (w), and its weight (`g`, 0 where it
+// adds nothing). An 8×8 grid on a rectangle, or across a sphere's disk.
+struct ErrSample {
+    w: vec3<f32>,
+    t: f32,
+    g: f32,
+};
+
+fn err_sample(p: vec3<f32>, n: vec3<f32>, l: u32, li: u32) -> ErrSample {
+    let gu = (f32(li % 8u) + 0.5) / 8.0;
+    let gv = (f32(li / 8u) + 0.5) / 8.0;
+    let r = lights[l];
+    var y = r.corner.xyz + r.edge_u.xyz * gu + r.edge_v.xyz * gv;
+    var facing = 1.0;
+    if (is_sphere(r)) {
+        // Across the disk the sphere shows the point (a square grid
+        // mapped to the disk).
+        let c = r.corner.xyz;
+        let to = normalize(c - p);
+        let helper = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(to.z) < 0.9);
+        let a = normalize(cross(helper, to));
+        let b = cross(to, a);
+        let ang = 6.2831853 * gv;
+        y = c + (a * cos(ang) + b * sin(ang)) * (r.edge_u.x * sqrt(gu));
+    } else {
+        facing = abs(dot(normalize(cross(r.edge_u.xyz, r.edge_v.xyz)), normalize(y - p)));
     }
+    let to_y = y - p;
+    var out: ErrSample;
+    out.t = length(to_y);
+    out.w = to_y / max(out.t, 1e-20);
+    out.g = max(dot(n, out.w), 0.0) * facing / max(out.t * out.t, 1e-20);
+    return out;
+}
+
+// The lanes' sums into probe `k`'s words 0–8: each light's share (visible
+// over whole weight; one where the light is below the horizon, as the
+// bake), and the sky's open projected solid angle.
+fn err_reduce(k: u32, li: u32) {
     workgroupBarrier();
-    if (li == 0u && listed) {
+    if (li == 0u && k < vc.extra.z) {
         var sums: array<f32, 17>;
         for (var i = 0u; i < 17u; i++) { sums[i] = 0.0; }
         for (var j = 0u; j < 64u; j++) {
@@ -1961,10 +1960,198 @@ fn hw_vc_error_shares(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invoc
         }
         for (var l = 0u; l < 8u; l++) {
             let whole = sums[2u * l + 1u];
-            err_probes[16u * k + l] = select(1.0, sums[2u * l] / max(whole, 1e-30), whole > 0.0);
+            err_probes[32u * k + l] = select(1.0, sums[2u * l] / max(whole, 1e-30), whole > 0.0);
         }
-        err_probes[16u * k + 8u] = sums[16];
+        err_probes[32u * k + 8u] = sums[16];
     }
+}
+
+// One workgroup per probe pixel, before `vc_error_probes`: each light's
+// shadowed share (the first eight) and the sky's at the pixel's own point,
+// into the probe's words 0–8, by hardware rays spread over the lanes. A
+// light's share is the visible part of its irradiance over 64 points
+// (`err_sample`), one ray each; the sky's is `hw_vc_bake_sky`'s (the
+// projected solid angle of the hemicube's 192 bins whose ray meets
+// nothing), three bins a lane.
+@compute @workgroup_size(64)
+fn hw_vc_error_shares(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    lane = li;
+    let k = wg.x;
+    let e = err_probe(k);
+    let count = min(arrayLength(&lights), 8u);
+    for (var i = 0u; i < 17u; i++) { err_red[17u * li + i] = 0.0; }
+    if (e.surf) {
+        for (var l = 0u; l < count; l++) {
+            let q = err_sample(e.p, e.n, l, li);
+            if (q.g > 0.0) {
+                err_red[17u * li + 2u * l + 1u] = q.g;
+                if (hw_segment_open(e.p, q.w, q.t * (1.0 - 1e-4))) { err_red[17u * li + 2u * l] = q.g; }
+            }
+        }
+        if (vc.sky.y == 1u) {
+            var sky = 0.0;
+            for (var q = 0u; q < 3u; q++) {
+                let b = li + 64u * q;
+                let d = normalize(bin_world(e.n, bin_local(b, IND_R)));
+                if (d.z > 0.0 && hw_sky_open(e.p, d)) { sky += hemicube_weight(b); }
+            }
+            err_red[17u * li + 16u] = sky;
+        }
+    }
+    err_reduce(k, li);
+}
+
+// Bounce light at a probe's point (M30), as a bake's sample would gather
+// it but with no side effects (no requests, no counters): a hit reads its
+// page at the bin's footprint or the finest coarser one resident (none:
+// no light), its lights' shares and sky, and with more bounces its own
+// samples. Into `sum`'s channels, as `bounce_gather`.
+fn err_page_gather(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<function, array<vec3<f32>, 5>>, bounces: u32) {
+    if (hit.mesh == NONE) { return; }
+    let lights_n = min(arrayLength(&lights), IND_SKY);
+    let p = apex + dir * hit.distance;
+    let tv = 3u * hit.tri;
+    let geometric = normal_to_world(hit.mesh, cross(tris[tv + 1u].xyz - tris[tv].xyz, tris[tv + 2u].xyz - tris[tv].xyz));
+    if (dot(geometric, dir) > 0.0) { return; }
+    if ((vc.extra.x & 1u) == 1u) {
+        (*sum)[IND_GLOW] += bounce_emission_at(hit.mesh, hit.tri, p, hit.distance * IND_BIN_ANGLE) * w;
+    }
+    let footprint = hit.distance * IND_BIN_ANGLE;
+    let hc = tri_vchart[hit.tri];
+    let uv = chart_uv(hit.mesh, hit.tri, p);
+    let top = vc_top_mip(hc, hit.mesh);
+    let ratio = footprint * vc.params.x;
+    var want = 0u;
+    if (ratio > 1.0) { want = u32(round(log2(ratio))); }
+    let settles = (vc.extra.y & 0x100u) != 0u;
+    want = min(want + select(0u, (vc.extra.y >> 18u) & 7u, settles), top);
+    var slot = NONE;
+    var r: PageRef;
+    for (var q = want; q <= top; q++) {
+        r = vc_page(hit.mesh, hc, uv, q);
+        slot = vc_find_any(r.key);
+        if (slot != NONE) { break; }
+    }
+    if (slot == NONE) { return; }
+    let hn = shading_normal(hit.mesh, hit.tri, p, -dir);
+    let hp = p + hit.normal * surface_offset(length(p));
+    let reflect = bounce_albedo(hit.mesh, hit.tri, p, footprint) * (w / 3.14159265);
+    for (var l = 0u; l < lights_n; l++) {
+        var direct = vc_bilinear(slot, r, l);
+        if (vc.sky.w == 1u && direct > 0.0) { direct *= unshadowed_rect(hp, hn, lights[l]); }
+        (*sum)[l] += reflect * direct;
+    }
+    for (var l = lights_n; l < arrayLength(&lights); l++) {
+        var direct = vc_bilinear(slot, r, l);
+        if (vc.sky.w == 1u && direct > 0.0) { direct *= unshadowed_rect(hp, hn, lights[l]); }
+        (*sum)[IND_GLOW] += reflect * direct * lights[l].radiance.xyz;
+    }
+    (*sum)[IND_SKY] += reflect * vc_bilinear(slot, r, vc.sky.z);
+    if (bounces > 1u) { bounce_more(slot, r, reflect, sum); }
+}
+
+// Bounce channels as irradiance, as `indirect_light` weighs them.
+fn ind_total(sum: array<vec3<f32>, 5>) -> vec3<f32> {
+    let lights_n = min(arrayLength(&lights), IND_SKY);
+    var t = sum[IND_GLOW] + sum[IND_SKY] * light.sky.xyz;
+    for (var l = 0u; l < lights_n; l++) { t += sum[l] * lights[l].radiance.xyz; }
+    return t;
+}
+
+var<workgroup> err_bounce_wg: array<vec3<f32>, 64>;
+
+// Lane sums into probe `k`'s words 16–18.
+fn err_bounce_reduce(k: u32, li: u32, total: vec3<f32>) {
+    err_bounce_wg[li] = total;
+    workgroupBarrier();
+    if (li == 0u && k < vc.extra.z) {
+        var s = vec3<f32>(0.0);
+        for (var j = 0u; j < 64u; j++) { s += err_bounce_wg[j]; }
+        err_probes[32u * k + 16u] = s.x;
+        err_probes[32u * k + 17u] = s.y;
+        err_probes[32u * k + 18u] = s.z;
+    }
+}
+
+// One workgroup per probe pixel, with bounce light (M30): its irradiance at
+// the pixel's own point over the hemicube's 192 bins, one ray at each bin's
+// centre, hits lit as a bake's sample of the frame's bounces lights them
+// (by rays where `far_hit` says so, else from their pages).
+@compute @workgroup_size(64)
+fn hw_vc_error_bounce(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    lane = li;
+    let k = wg.x;
+    let e = err_probe(k);
+    var total = vec3<f32>(0.0);
+    if (e.surf && vc.indirect.y == 1u) {
+        let bounces = max(vc.extra.y & 0xffu, 1u);
+        for (var b = li; b < IND_BINS; b += 64u) {
+            let dir = normalize(bin_world(e.n, bin_local(b, IND_R)));
+            let hit = hw_bounce_hit(e.p, dir, e.mesh);
+            var sum = array<vec3<f32>, 5>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+            if (far_hit(hit, bounces)) {
+                far_gather(e.p, dir, hit, hemicube_weight(b), &sum, vec3<u32>(0x80000000u | k, b, 0u));
+            } else {
+                err_page_gather(e.p, dir, hit, hemicube_weight(b), &sum, bounces);
+            }
+            total += ind_total(sum);
+        }
+    }
+    err_bounce_reduce(k, li, total);
+}
+
+// `hw_vc_error_bounce` with movers: its rays see them too.
+@compute @workgroup_size(64)
+fn hw_vc_error_bounce_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    lane = li;
+    let k = wg.x;
+    let e = err_probe(k);
+    var total = vec3<f32>(0.0);
+    if (e.surf && vc.indirect.y == 1u) {
+        let bounces = max(vc.extra.y & 0xffu, 1u);
+        for (var b = li; b < IND_BINS; b += 64u) {
+            let dir = normalize(bin_world(e.n, bin_local(b, IND_R)));
+            let hit = hw_bounce_hit_movers(e.p, dir, e.mesh);
+            var sum = array<vec3<f32>, 5>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+            if (far_hit(hit, bounces)) {
+                far_gather_movers(e.p, dir, hit, hemicube_weight(b), &sum, vec3<u32>(0x80000000u | k, b, 0u));
+            } else {
+                err_page_gather(e.p, dir, hit, hemicube_weight(b), &sum, bounces);
+            }
+            total += ind_total(sum);
+        }
+    }
+    err_bounce_reduce(k, li, total);
+}
+
+// `hw_vc_error_shares` with movers (M30): its rays see them too.
+@compute @workgroup_size(64)
+fn hw_vc_error_shares_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    lane = li;
+    let k = wg.x;
+    let e = err_probe(k);
+    let count = min(arrayLength(&lights), 8u);
+    for (var i = 0u; i < 17u; i++) { err_red[17u * li + i] = 0.0; }
+    if (e.surf) {
+        for (var l = 0u; l < count; l++) {
+            let q = err_sample(e.p, e.n, l, li);
+            if (q.g > 0.0) {
+                err_red[17u * li + 2u * l + 1u] = q.g;
+                let t = q.t * (1.0 - 1e-4);
+                if (hw_segment_open(e.p, q.w, t) && hw_movers_open(e.p, q.w, t)) { err_red[17u * li + 2u * l] = q.g; }
+            }
+        }
+        if (vc.sky.y == 1u) {
+            var sky = 0.0;
+            for (var q = 0u; q < 3u; q++) {
+                let b = li + 64u * q;
+                let d = normalize(bin_world(e.n, bin_local(b, IND_R)));
+                if (d.z > 0.0 && hw_sky_open_movers(e.p, d)) { sky += hemicube_weight(b); }
+            }
+            err_red[17u * li + 16u] = sky;
+        }
+    }
+    err_reduce(k, li);
 }
 
 // --- M13 gate 5: the coverage pass with exact culling, bin rays only near
