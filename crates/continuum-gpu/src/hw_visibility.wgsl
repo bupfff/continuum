@@ -1622,6 +1622,9 @@ fn hw_vc_bake_wide(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
     }
 }
 
+// Its rays take the first hit as opaque (`hw_segment_open`; with no object
+// to skip, the candidates' loop gave the same answer more slowly; M32 gate
+// 2).
 // Coarse texels averaging their area (M22 gate 9): one workgroup per
 // texel listed with `AREA_TAG` in `wide_list`. Its 16 points (4 × 4 over
 // the texel's cell of the chart, each placed on the surface as a texel's
@@ -1641,6 +1644,10 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
     if (li == 0u) { wide_count = min(atomicLoad(&wide_list[0]), arrayLength(&wide_list) - 1u); }
     let count = workgroupUniformLoad(&wide_count);
     let w = wg.x + wg.y * 65535u;
+    // Past the list (the dispatch covers its capacity when the frame's
+    // jobs are not known on the CPU): nothing to do, and the surface
+    // lookups below cost (M32 gate 2: 65,536 such groups a moving frame).
+    if (w >= count) { return; }
     let entry = select(0u, atomicLoad(&wide_list[min(w, max(count, 1u) - 1u) + 1u]), w < count);
     let listed = w < count && (entry & AREA_TAG) != 0u;
     // A texel whose cone stopped at its cap (M32): always averaged, never
@@ -1696,7 +1703,7 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
                     let dir = d / dist;
                     let weight = max(dot(centre.normal, dir), 0.0) * abs(dot(nl, dir)) / (dist * dist);
                     acc.y += weight;
-                    if (weight > 0.0 && hw_segment_open_but(o, dir, dist * 0.999, NONE)) { acc.x += weight; }
+                    if (weight > 0.0 && hw_segment_open(o, dir, dist * 0.999)) { acc.x += weight; }
                 }
             }
         }
@@ -1732,7 +1739,7 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
                     weight = max(dot(s.normal, dir), 0.0) * abs(dot(nl, dir)) / (dist * dist);
                 }
                 acc.y = weight;
-                if (weight > 0.0 && hw_segment_open_but(o, dir, dist * 0.999, NONE)) { acc.x = weight; }
+                if (weight > 0.0 && hw_segment_open(o, dir, dist * 0.999)) { acc.x = weight; }
             }
         }
     }

@@ -60,3 +60,36 @@ most 0.6× A's: 0.80×), and three runs after the last change gave
    times).
 3. A budget that charges a page for its texels' cost (cones that capped
    before, objects with dense geometry).
+
+## Gate 2's candidate: with movers too (stub withdrawn, not run)
+
+2026-11-29, after gate 1. With movers the area pass did not run, so
+`capped_rays` did nothing there; a 512-visit cap alone cut BrainStem's
+cone pass 12.3 → 4.9 ms a moving frame (median 32.4 → 28.9 ms, too bright
+without rays). Candidate: an area pass whose rays see the movers too
+(derived from the plain one), made only with `capped_rays`, for capped
+cones' texels alone. Development (`pair_dev`, one run each):
+
+| Scene | Moving median, A / B | Moving p99, A / B | Settled from cold |
+|---|---|---|---|
+| movers | 20.16 / 25.08 ms (1.24×) | 27.38 / 31.03 ms | 2.26 / 2.33 s |
+| with an early exit for empty groups | 20.01 / 24.31 ms (1.21×) | 27.49 / 30.79 ms | 2.27 / 1.83 s |
+| cap 2,048: movers | 20.21 / 23.37 ms (1.16×) | 26.35 / 29.03 ms | 2.27 / 2.14 s |
+| cap 2,048: BrainStem | 34.02 / 34.07 ms | 70.07 / 64.78 ms | 4.67 / 4.32 s |
+| opaque rays, cap 512: movers | 20.29 / 24.06 ms (1.19×) | 26.97 / 29.15 ms | 2.27 / 2.40 s |
+| opaque rays, cap 512: BrainStem | 32.56 / 32.67 ms | 76.37 / 52.08 ms | 5.59 / 4.77 s |
+| opaque rays, cap 512: foliage | 8.56 / 9.79 ms | 47.08 / 18.30 ms | 15.29 / 6.86 s |
+
+With movers, a capped texel's rays (64, each through the scene's structure
+and the movers') cost more than the cones they replace: the movers' room
+slower, BrainStem's median unchanged (its p99 better). Gate 2's stub
+(bars on the foliage's settling and BrainStem's median) would have failed
+two of them; withdrawn, the movers' area pass reverted.
+
+Kept, the output the same (against Cycles, Sponza 20.75%, the field
+2.59%, the room 5.79%, the helmet 4.45%):
+- the area pass returns at once in groups past its list (the dispatch
+  covers the list's capacity when the frame's jobs are not known on the
+  CPU);
+- its rays take the first hit as opaque (`hw_segment_open`; with no object
+  to skip, the candidates' loop gave the same answer more slowly).

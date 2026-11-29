@@ -3368,9 +3368,10 @@ const AREA_TAG: u32 = 0x80000000u;
 // averaged by rays, never mixed with its cone.
 const CAPPED_TAG: u32 = 0x40000000u;
 
-// `CacheOptions::capped_rays` (extra.x bit 17; M32).
+// `CacheOptions::capped_rays` (extra.x bit 17; M32), where the area pass
+// runs (`AREA_BIT`).
 fn capped_rays() -> bool {
-    return (vc.extra.x & 0x20000u) != 0u;
+    return (vc.extra.x & 0x20000u) != 0u && (vc.extra.y & AREA_BIT) != 0u;
 }
 const AREA_POINTS: u32 = 16u;
 
@@ -3526,7 +3527,7 @@ fn vc_bake(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
     // where those rays will give the texel its share: the light above its
     // horizon (not `back`: the cone's share past its own triangle, which
     // the area pass does not take) and its centre on the surface.
-    cap_for_rays = capped_rays() && on && open > 0.0 && centre_inside && mj == NONE && !is_sphere(lights[l]) && (vc.extra.y & AREA_BIT) != 0u && !rays_only;
+    cap_for_rays = capped_rays() && on && open > 0.0 && centre_inside && mj == NONE && !is_sphere(lights[l]) && !rays_only;
     let value = hit_irradiance_rect(on && (!on_lattice || overflow) && !rays_only, 0u, s.apex, select(s.normal, toward, back), lights[l]);
     let capped = cap_for_rays && cone_capped;
     cap_for_rays = false;
