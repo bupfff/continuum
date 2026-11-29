@@ -497,12 +497,16 @@ pub struct CacheOptions {
     /// ([`CacheStats::settle_estimate`], [`CacheStats::settle_bound`]):
     /// a probe whose pixel shows the page it will show settled counts none;
     /// any other counts the difference between what it shows and its
-    /// lights' and sky's light at its own point. While the bound is above
-    /// this, the frame target, the frame budget and the bake budget's cap
-    /// rise toward `error_frame_ms` (the cap to `DIAL_BUDGET` times
-    /// `bake_budget`); once under, they return. While the cache has
-    /// nothing pending, the probes do not run. Needs hardware ray queries;
-    /// bounce light's own error is not probed.
+    /// lights', sky's and bounce light at its own point. While the bound is
+    /// above this, the frame target, the frame budget and the bake budget's
+    /// cap rise toward `error_frame_ms` (the cap to 8× `bake_budget`), and
+    /// deferred pages and deforming objects' catch-ups go 8× as fast; once
+    /// under, they return. While the cache has
+    /// nothing pending, the probes do not run. Needs hardware ray queries.
+    /// Experimental (M30, `docs/results/m30-development.md`): views settle
+    /// after motion 1.8–5.4× sooner, at slower frames while it pushes, but
+    /// a deforming object can settle up to 0.3 points further from a
+    /// reference, and Sponza is worse for its first seconds after a stop.
     pub error_target: f32,
     /// With `error_target`: the frame period the dial may raise frames to,
     /// in milliseconds (50 by default).
@@ -3683,6 +3687,35 @@ impl VirtualCache {
                     }
                 })
                 .collect();
+            // Diagnostics: `CONTINUUM_TRACE_PROBES=1` prints why probes count.
+            if std::env::var_os("CONTINUUM_TRACE_PROBES").is_some() {
+                let mut why = [0u32; 8];
+                for q in &probe_words {
+                    if q[14] <= 0.0 {
+                        continue;
+                    }
+                    let f = q[10] as u32;
+                    if stale {
+                        why[0] += 1;
+                    } else if f & 1 == 0 {
+                        why[1] += 1;
+                    } else if f & 2 != 0 {
+                        why[2] += 1;
+                    } else if f & 4 == 0 {
+                        why[3] += 1;
+                    } else if f & 8 != 0 {
+                        why[4] += 1;
+                    } else if f & 16 != 0 {
+                        why[5] += 1;
+                    } else if self.slot_pending(q[9] as u32, frame) {
+                        why[6] += 1;
+                    }
+                }
+                eprintln!(
+                    "probes frame {frame}: lagging {} none {} guess {} coarse {} marked {} no samples {} pending {}",
+                    why[0], why[1], why[2], why[3], why[4], why[5], why[6]
+                );
+            }
             let s: Vec<f64> = probe_words.iter().map(|q| q[13] as f64).collect();
             let (e, b) = probe_error(&d, &s);
             let record = &mut self.log[frame as usize - 1];

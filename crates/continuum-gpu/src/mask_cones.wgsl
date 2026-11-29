@@ -6344,7 +6344,8 @@ fn vc_error_probes(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
         let surface = camera.eye.xyz + dir * hit.distance;
         let c = tri_vchart[hit.tri];
         let uv = chart_uv(hit.mesh, hit.tri, surface);
-        let wanted = min(vc_mip(hit.distance), vc_top_mip(c, hit.mesh));
+        // As `vc_hit_color`: deforming objects take their albedo's w more mips.
+        let wanted = min(vc_mip(hit.distance) + u32(albedo[hit.mesh].w), vc_top_mip(c, hit.mesh));
         let f = vc_find_shown(hit.mesh, c, uv, wanted);
         if (f.found) {
             slot = f32(f.slot);

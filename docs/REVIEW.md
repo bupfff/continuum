@@ -336,10 +336,12 @@ or withdrawn.
   - E2 (time to accuracy in the scorecard);
   - E3 (M28 G1);
   - E7;
-  - E8.
-- **Found by E2:** M29, Sponza's cold start, waiting on a decision
-  (`docs/results/m29-development.md`).
-- **Left:** E4, E5 (attended) and E6.
+  - E8;
+  - M29 (found by E2: Sponza's cold start), passed with the bar the user
+    accepted (`docs/results/m29-gate2.md`).
+- **E4 → M30:** built, opt-in; gate 1 not run (its rehearsal missed two
+  bars; `docs/results/m30-development.md`).
+- **Left:** E5 (attended) and E6.
 
 Phase 1 ("strengthen the basics") stays the frame. These items slot into
 it:

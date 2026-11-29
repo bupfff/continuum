@@ -1517,8 +1517,9 @@ pub fn dial_pair(a: &Case, b: &Case, cap: f64, check_s: f64) -> [DialSide; 2] {
             if std::env::var_os("M30_TRACE").is_some() && s.stamps.len() % 10 == 1 {
                 let st = s.r.stats().unwrap_or_default();
                 eprintln!(
-                    "side {k} {t:.2} s ({:.1} ms): requests {} baked {} rebaked {} sky {} bounce {} deferred {} stale {} budget {} spent {} dial {:.2} lag {} settle est {:.2}% unsettled {}",
+                    "side {k} {t:.2} s ({:.1} ms): missed {} requests {} baked {} rebaked {} sky {} bounce {} deferred {} stale {} budget {} spent {} dial {:.2} lag {} settle est {:.2}% unsettled {}",
                     1e3 * (t - before),
+                    st.missed,
                     st.requests,
                     st.pages_baked,
                     st.rebaked_pages,
@@ -1586,6 +1587,14 @@ pub fn dial_pair(a: &Case, b: &Case, cap: f64, check_s: f64) -> [DialSide; 2] {
             save(&diff, (W, H), e, &out.join(format!("m30.{k}.diff.png")));
         }
         let log = s.r.cache_log();
+        if std::env::var_os("M30_TRACE").is_some() {
+            let missed: u64 = log.iter().map(|r| r.missed as u64).sum();
+            let frames = log.iter().filter(|r| r.missed > 0).count();
+            eprintln!(
+                "side {k}: missed {missed} in {frames} frames of {}",
+                log.len()
+            );
+        }
         let checks = if k == 1 {
             kept[k]
                 .iter()

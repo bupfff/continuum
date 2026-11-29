@@ -168,7 +168,7 @@ Cycles, after every change that may move them
 ([`docs/results/basics-scorecard.md`](docs/results/basics-scorecard.md)):
 
 <p align="center">
-  <img alt="Bar chart: error from Cycles for seven scenes at the start of phase 1 and now: Sponza 30.43% to 20.72%, closed room 46.55% to 5.85%, room with movers 44.46% to 5.07%, boulder field 1.68% to 1.24%, DamagedHelmet 4.46% to 4.45%, Fox 8.73% to 2.05%, BrainStem 9.47% to 3.28%" src="docs/images/how/scorecard.svg" width="860">
+  <img alt="Bar chart: error from Cycles for seven scenes at the start of phase 1 and now: Sponza 30.43% to 20.74%, closed room 46.55% to 5.79%, room with movers 44.46% to 5.53%, boulder field 1.68% to 1.23%, DamagedHelmet 4.46% to 4.45%, Fox 8.73% to 2.05%, BrainStem 9.47% to 3.28%" src="docs/images/how/scorecard.svg" width="860">
 </p>
 
 The comparisons below are Continuum's cached lighting, settled, against
@@ -441,9 +441,12 @@ nothing). The work runs in three phases:
    brought Sponza from 30.4% to 23.6%, coarse texels that average their
    area, bounce light that settles everywhere on the scorecard, soft
    shadows that stay soft on small objects, and rough reflections that see
-   where light comes from (Sponza 23.9% → 20.7%). The renderer was also
-   reviewed against its own claims ([docs/REVIEW.md](docs/REVIEW.md)).
-   Next: Sponza from cold, and an accuracy target that steers the bake.
+   where light comes from (Sponza 23.9% → 20.7%), and every Sponza pixel
+   lit from its cache within 1.5 s of a cold start (30 s before). The
+   renderer was also reviewed against its own claims
+   ([docs/REVIEW.md](docs/REVIEW.md)). An accuracy target that steers the
+   bake exists as an experiment (`CacheOptions::error_target`: views
+   settle 1.8–5.4× sooner after motion, not yet within its 2 s bar).
 2. **Compatibility:** the glTF features and effects still missing (a second
    texture coordinate set, the remaining material extensions, particles,
    decals, animated emission), checked by a compatibility scorecard.

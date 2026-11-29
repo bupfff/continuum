@@ -529,6 +529,15 @@ For a window, see `apps/viewer`, which flies through a file with
     ways (M4 gate 13: the bound held in every check on that flight). It
     costs about 1 ms of GPU time a frame, needs hardware ray queries, and
     leaves out bounce light.
+  - `cache_options.error_target` (experimental, M30; 0 by default) sets
+    an error from the settled image to aim for, say 0.02. The probes then
+    estimate that error (`settle_estimate`, `settle_bound`; bounce light
+    included), and while the bound is above the target, frames may take up
+    to `error_frame_ms` (50 ms) so the bake does more. Views settle
+    1.8–5.4× sooner after motion, at slower frames while it pushes. Not yet
+    good enough to rely on: a deforming character can settle up to 0.3
+    points further from a reference, and Sponza's error rises for its
+    first seconds after a stop (`docs/results/m30-development.md`).
   - Off, every pixel traces a cone per light every frame: exact, and slow at
     scale.
   - Tuning lives in `CacheOptions`.
