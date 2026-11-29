@@ -1,0 +1,23 @@
+M29 gate 2: page requests as before (A) against pixels' and hits' apart (B)
+
+## Speed (side by side, 1280×720, three motions)
+
+sponza (0.0 min of load): under 1% without a page at 30.09 s / 1.45 s, settled frame 33.35 / 33.22 ms (0.996×), moving 39.48 / 40.75 ms (1.032×), settled at 49.91 s / 57.33 s, again after the motion 33.47 s / 19.29 s, without a page in motion 0.00% / 0.00%, GPU memory 1352 MB: pass
+field (3.6 min of load): under 1% without a page at 0.24 s / 0.14 s, settled frame 8.94 / 8.85 ms (0.989×), moving 12.42 / 12.53 ms (1.008×), settled at 29.43 s / 28.78 s, again after the motion 6.90 s / 6.16 s, without a page in motion 0.03% / 0.02%, GPU memory 1055 MB: pass
+room (5.0 min of load): under 1% without a page at 0.08 s / 0.07 s, settled frame 6.65 / 6.68 ms (1.005×), moving 8.62 / 8.35 ms (0.969×), settled at 2.66 s / 2.53 s (starts 2.70 s, 2.54 s, 2.66 s / 2.53 s, 2.18 s, 2.56 s), again after the motion 0.09 s / 0.09 s, without a page in motion 0.00% / 0.00%, GPU memory 673 MB: pass
+movers (5.5 min of load): under 1% without a page at 0.09 s / 0.06 s, settled frame 6.64 / 6.62 ms (0.997×), moving 28.56 / 26.27 ms (0.920×), settled at 2.86 s / 2.66 s (starts 2.86 s, 2.31 s, 3.01 s / 2.08 s, 2.66 s, 2.67 s), again after the motion 1.28 s / 1.41 s, without a page in motion 0.13% / 0.01%, GPU memory 694 MB: pass
+helmet (6.2 min of load): under 1% without a page at 0.10 s / 0.06 s, settled frame 5.84 / 5.83 ms (0.999×), moving 6.17 / 6.18 ms (1.001×), settled at 1.86 s / 1.58 s (starts 1.85 s, 1.96 s, 1.86 s / 1.57 s, 1.67 s, 1.58 s), again after the motion 0.14 s / 0.14 s, without a page in motion 0.00% / 0.00%, GPU memory 675 MB: pass
+fox (6.5 min of load): under 1% without a page at 0.08 s / 0.06 s, settled frame 6.61 / 6.68 ms (1.010×), moving 10.04 / 10.12 ms (1.008×), settled at 3.16 s / 2.98 s (starts 3.03 s, 3.16 s, 3.16 s / 2.94 s, 2.98 s, 3.08 s), again after the motion 2.70 s / 2.78 s, without a page in motion 0.00% / 0.00%, GPU memory 720 MB: pass
+brainstem (7.1 min of load): under 1% without a page at 0.39 s / 0.33 s, settled frame 7.92 / 7.88 ms (0.995×), moving 34.99 / 35.63 ms (1.018×), settled at 6.46 s / 7.66 s (starts 5.99 s, 8.25 s, 6.46 s / 8.59 s, 7.66 s, 6.60 s), again after the motion 8.77 s / 8.97 s, without a page in motion 0.02% / 0.02%, GPU memory 747 MB: pass
+
+## Against Cycles (640×360 from 2560×1440)
+
+sponza: 20.73% / 20.74% (bar +0.5 points), settled at Some(166) / Some(163): pass
+field: 1.23% / 1.23% (bar +0.5 points), settled at Some(208) / Some(208): pass
+room: 5.85% / 5.79% (bar +0.5 points), settled at Some(66) / Some(66): pass
+movers: 5.07% / 5.53% (bar +0.5 points), settled at Some(58) / Some(61): pass
+helmet: 4.45% / 4.45% (bar +0.5 points), settled at Some(61) / Some(61): pass
+fox: 2.05% / 2.05% (bar +0.5 points), settled at Some(127) / Some(127): pass
+brainstem: 3.28% / 3.28% (bar +0.5 points), settled at Some(116) / Some(116): pass
+
+Criteria: 1 pass, 2 pass, 3 pass, 4 pass; 11.8 min
