@@ -96,3 +96,21 @@ Not kept.
 `SC_CLAY=1`, `SC_CYCLES_BOUNCES=<n>`, `SC_NO_SKY=1`, `SC_NO_HIT_RAYS=1`,
 `SC_NO_SETTLES=1`, `SC_COARSER=<n>`, `SC_NO_SKY_LATER=1`,
 `SC_BOUNCE_HIT_RAYS=1`.
+
+## Later the same day: direct light by itself (`gltf_dev`, clay, 640×360 from 4×4)
+
+Cycles at zero bounces, ours without bounce light:
+
+| View | Light | Ours / Cycles mean | Relative RMSE (clamped) |
+|---|---|---|---|
+| above the courtyard (`GD_EYE=4,0,4`, `GD_TARGET=-4,0,-6`) | the sun | 0.0496 / 0.0478 (+4%) | 39.4% |
+| the same | the sky | 0.0176 / 0.0133 (**+32%**) | 73.1% |
+| the file's camera | the sky | 0.1752 / 0.1890 (**−7%**) | 15.4% |
+
+- **Sunlit surfaces:** cones do not under-light the sun on them (+4%).
+- **The sky is off on its own, in both directions** with the view: 192
+  hemicube rays a texel, turned per texel, 16 points over coarse texels;
+  every texel sampled (`sky_spacing` 0).
+- **Next:** split the sky's error by surface and opening size (narrow
+  openings against 11° bins), and check Cycles' world below the horizon
+  (ours counts no sky below it).
