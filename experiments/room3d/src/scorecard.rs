@@ -664,6 +664,119 @@ pub fn foliage_case() -> Case {
     }
 }
 
+/// Light leaking through a thin wall (DESIGN §3.4b's risks): the
+/// showcase's room (its skylight, radiance 70) and a closed room beside it
+/// across a 2 cm wall (the room's far wall, y = 4), lit by a dim panel of
+/// its own (radiance 1.4, a fiftieth), seen from inside the dim room toward
+/// the shared wall's foot. The two floors share a plane and a normal.
+pub fn leak_case() -> Case {
+    let s = Showcase::new();
+    let n = s.first_mover;
+    let quad = |a: Vec3, u: Vec3, v: Vec3| {
+        Surface::from_triangles(vec![[a, a + u, a + u + v], [a, a + u + v, a + v]])
+    };
+    let (w, h) = (5.0, 3.0);
+    let (y0, y1) = (4.02, 8.02);
+    let d = y1 - y0;
+    let grey = Vec3::new(0.7, 0.7, 0.7);
+    let mut geometries: Vec<Surface> = s.surfaces[..n].to_vec();
+    let mut albedo: Vec<Vec3> = s.albedo[..n].to_vec();
+    for (q, a) in [
+        // The shared wall's far face, facing +y.
+        (
+            quad(Vec3::new(0.0, y0, 0.0), Vec3::Z * h, Vec3::X * w),
+            grey,
+        ),
+        // The dim room's floor, ceiling and three walls, facing in.
+        (
+            quad(Vec3::new(0.0, y0, 0.0), Vec3::X * w, Vec3::Y * d),
+            Vec3::new(0.62, 0.60, 0.56),
+        ),
+        (
+            quad(Vec3::new(0.0, y0, h), Vec3::Y * d, Vec3::X * w),
+            Vec3::new(0.80, 0.80, 0.78),
+        ),
+        (
+            quad(Vec3::new(0.0, y1, 0.0), Vec3::X * w, Vec3::Z * h),
+            grey,
+        ),
+        (
+            quad(Vec3::new(0.0, y0, 0.0), Vec3::Y * d, Vec3::Z * h),
+            grey,
+        ),
+        (quad(Vec3::new(w, y0, 0.0), Vec3::Z * h, Vec3::Y * d), grey),
+        // The wall's top and ends, closing it.
+        (
+            quad(Vec3::new(0.0, 4.0, h), Vec3::Y * 0.02, Vec3::X * w),
+            grey,
+        ),
+    ] {
+        geometries.push(q);
+        albedo.push(a);
+    }
+    let dim = RectLight {
+        corner: Vec3::new(2.2, 7.0, 2.99),
+        edge_u: Vec3::new(0.0, 0.45, 0.0),
+        edge_v: Vec3::new(0.6, 0.0, 0.0),
+        one_sided: true,
+    };
+    let scene = InstancedScene {
+        instances: (0..geometries.len())
+            .map(|k| Instance {
+                geometry: k,
+                rotation: Mat3::IDENTITY,
+                scale: 1.0,
+                position: DVec3::ZERO,
+                albedo: albedo[k],
+            })
+            .collect(),
+        geometries,
+        ..Default::default()
+    };
+    Case {
+        name: "leak",
+        scene,
+        origin: DVec3::ZERO,
+        lights: vec![
+            Light::white(s.light, s.radiance),
+            Light::white(dim, s.radiance / 50.0),
+        ],
+        sky: None,
+        camera: Camera {
+            eye: Vec3::new(2.5, 7.6, 1.5),
+            target: Vec3::new(2.5, 4.0, 0.4),
+            vertical_fov_degrees: s.vertical_fov_degrees,
+        },
+        motion: Motion::Walk(1.0, 20.0),
+        animation: None,
+        deforming: Vec::new(),
+        movers: Vec::new(),
+        bounces: None,
+        bounce_rest: None,
+        bounce_rays: None,
+        hit_rays: None,
+        one_level: None,
+        area: None,
+        area_texels: None,
+        area_spread: None,
+        lobe: None,
+        request_split: None,
+        error_target: None,
+        direct_rays: None,
+        capped_rays: None,
+        lag_rays: None,
+        bounce_hit_rays: None,
+        bounce_cells: None,
+        clay: false,
+        bounce_light: None,
+        far_rays: None,
+        reference: Reference::Instanced {
+            samples: 2048,
+            bounces: 8,
+        },
+    }
+}
+
 /// The showcase's static surfaces (M10 gate 25's room), or with its two
 /// movers playing (the camera still).
 pub fn room_case(with_movers: bool) -> Case {

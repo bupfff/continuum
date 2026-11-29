@@ -292,9 +292,14 @@ impl Cache {
             ));
         }
         let set = self.state.timer.as_ref().map(|t| &t.set);
-        let ran: Vec<usize> = (0..list.len()).collect();
+        // The cells' passes (M35) are timed apart (queries 4 and 5): the
+        // bake model fits the pages alone, and the cells take what time is
+        // left at their own measured cost.
+        let is_cells = |label: &str| label.starts_with("cells");
+        let ran: Vec<usize> = (0..list.len()).filter(|&k| !is_cells(list[k].0)).collect();
+        let ran_cells: Vec<usize> = (0..list.len()).filter(|&k| is_cells(list[k].0)).collect();
         let args = self.state.buffer(66);
-        for (k, (_, pipeline, bind, dispatch)) in list.iter().enumerate() {
+        for (k, (label, pipeline, bind, dispatch)) in list.iter().enumerate() {
             if only.is_some_and(|o| o != k) {
                 continue;
             }
@@ -302,6 +307,8 @@ impl Cache {
                 label: None,
                 timestamp_writes: if only.is_some() {
                     None
+                } else if is_cells(label) {
+                    timestamps(set, &ran_cells, k, 4)
                 } else {
                     timestamps(set, &ran, k, 0)
                 },
@@ -4273,6 +4280,18 @@ impl InstancedRenderer {
             check.changed += (change > 0.0) as u32;
         }
         check
+    }
+
+    /// Diagnostics (M35): the cells' keys and data, raw (buffers 119 and
+    /// 120). Waits for the GPU.
+    #[doc(hidden)]
+    pub fn read_cells(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        self.cache.as_ref().map(|c| {
+            (
+                c.state.read_buffer(&self.device, 119),
+                c.state.read_buffer(&self.device, 120),
+            )
+        })
     }
 
     /// Diagnostics: the cache's page table, the CPU's against the GPU's.

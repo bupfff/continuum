@@ -568,6 +568,12 @@ impl Renderer {
         self.inner.check_cache_table()
     }
 
+    /// Diagnostics (M35): the bounce cells' keys and data, raw.
+    #[doc(hidden)]
+    pub fn read_cells(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        self.inner.read_cells()
+    }
+
     /// What camera-level streaming did in the latest frame (`None` without
     /// it; M14 gate 1).
     pub fn stream_stats(&self) -> Option<StreamStats> {

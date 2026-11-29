@@ -2854,14 +2854,23 @@ struct VcParams {
 @group(0) @binding(119) var<storage, read_write> cell_keys: array<atomic<u32>>;
 // Per slot, `CELL_WORDS` vec4s: its point (w: level), its normal (w: the
 // bounces it holds, 0 until gathered), five channels (as bounce samples':
-// each light's per unit radiance, the sky's, emission; the first three's w
-// its light's rotational gradient over its light, Ward and Heckbert's, the
-// fourth's the harmonic mean distance of its hits), and
-// its object, its variants past the first, the frame it was last read, its
-// gathers (as bits).
+// direct light and sky at its hits, from its first gather: each light's
+// per unit radiance, the sky's, emission; the first three's w that light's
+// rotational gradient, Ward and Heckbert's, absolute, the fourth's the
+// harmonic mean distance of its hits, the fifth's its gathers as bits), the
+// hits' own bounce light (absolute radiance, every gather); then its object, its variants past the first, its
+// key's fingerprint again (for reads without atomics), 0; then what
+// shading reads, written by its gather: its normal and plane offset, its
+// light with the lights' radiances now and its hits' distance, its gradient
+// and the bounces it holds (0 until gathered). Only whole vec4s are
+// stored: a component's store clobbered the others on Metal.
 @group(0) @binding(120) var<storage, read_write> cell_data: array<vec4<f32>>;
 
-const CELL_WORDS: u32 = 8u;
+const CELL_WORDS: u32 = 12u;
+// The info word, and the shading record's first word: one 64-byte line
+// with the info (a read's lookup and record touch one line).
+const CELL_INFO: u32 = 8u;
+const CELL_SHADE: u32 = 9u;
 // The header's words past the queue.
 const CELL_HEAD: u32 = 0u;
 const CELL_TAIL: u32 = 1u;
@@ -2921,16 +2930,37 @@ fn cell_variant(key: vec3<u32>, v: u32) -> vec3<u32> {
 // Whether the cell in `slot` (at size `s`) serves point `p` with normal
 // `n`: facing within 60° and its plane within half a cell.
 fn cell_serves(slot: u32, p: vec3<f32>, n: vec3<f32>, s: f32) -> bool {
-    let pl = cell_data[slot * CELL_WORDS];
-    let nl = cell_data[slot * CELL_WORDS + 1u].xyz;
-    return dot(nl, n) >= 0.5 && abs(dot(p - pl.xyz, nl)) <= 0.5 * s;
+    let pn = cell_data[slot * CELL_WORDS + CELL_SHADE];
+    return dot(pn.xyz, n) >= 0.5 && abs(dot(p, pn.xyz) - pn.w) <= 0.5 * s;
 }
 
 fn cell_fingerprint(key: vec3<u32>) -> u32 {
     return vc_hash(vec3<u32>(key.y ^ 0x9E3779B9u, key.z, key.x)) | 1u;
 }
 
-// The slot holding `key`, or NONE.
+// The slot holding `key`, or NONE, by the fingerprints in the cells' data
+// (plain loads: atomics skip the near caches, and shading reads up to 32
+// cells a pixel). A cell being made may not show yet.
+fn cell_lookup(key: vec3<u32>) -> u32 {
+    let mask = vc.cells.x - 1u;
+    let fp = cell_mirror(cell_fingerprint(key));
+    var i = vc_hash(key) & mask;
+    for (var probe = 0u; probe < 32u; probe++) {
+        let k = bitcast<u32>(cell_data[i * CELL_WORDS + CELL_INFO].z);
+        if (k == fp) { return i; }
+        if (k == 0u) { return NONE; }
+        i = (i + 1u) & mask;
+    }
+    return NONE;
+}
+
+// A fingerprint as kept in a cell's data: a finite float in [1, 2) (a NaN's
+// payload may not survive a float register; 0 stays empty).
+fn cell_mirror(fp: u32) -> u32 {
+    return (fp >> 9u) | 0x3f800000u;
+}
+
+// The slot holding `key`, or NONE (by the atomic keys, for making).
 fn cell_find(key: vec3<u32>) -> u32 {
     let mask = vc.cells.x - 1u;
     let fp = cell_fingerprint(key);
@@ -2968,8 +2998,11 @@ fn cell_make(key: vec3<u32>, level: u32, p: vec3<f32>, n: vec3<f32>, mesh: u32) 
                     let at = i * CELL_WORDS;
                     cell_data[at] = vec4<f32>(p, f32(level));
                     cell_data[at + 1u] = vec4<f32>(n, 0.0);
-                    for (var c = 2u; c < 7u; c++) { cell_data[at + c] = vec4<f32>(0.0); }
-                    cell_data[at + 7u] = vec4<f32>(bitcast<f32>(mesh), bitcast<f32>(0u), bitcast<f32>(vc.counts.y), 0.0);
+                    for (var c = 2u; c < 8u; c++) { cell_data[at + c] = vec4<f32>(0.0); }
+                    cell_data[at + CELL_SHADE] = vec4<f32>(n, dot(n, p));
+                    cell_data[at + CELL_SHADE + 1u] = vec4<f32>(0.0);
+                    cell_data[at + CELL_SHADE + 2u] = vec4<f32>(0.0);
+                    cell_data[at + CELL_INFO] = vec4<f32>(bitcast<f32>(mesh), bitcast<f32>(0u), bitcast<f32>(cell_mirror(fp)), 0.0);
                     cell_enqueue(i);
                     atomicAdd(&cell_keys[cell_header() + CELL_MADE], 1u);
                     return;
@@ -2990,81 +3023,112 @@ fn cell_make(key: vec3<u32>, level: u32, p: vec3<f32>, n: vec3<f32>, mesh: u32) 
 fn cell_ask(p: vec3<f32>, n: vec3<f32>, level: u32, mesh: u32) {
     let s = cell_size(level);
     let key = cell_key(level, vec3<i32>(floor(p / s)), cell_bucket(n));
-    let first = cell_find(key);
+    // Plain loads first. A key held whose data does not show yet is being
+    // made by another thread: asked again next frame (its zeros read as a
+    // cell would clobber it).
+    let first = cell_lookup(key);
     if (first == NONE) {
-        cell_make(key, level, p, n, mesh);
+        if (cell_find(key) == NONE) { cell_make(key, level, p, n, mesh); }
         return;
     }
     if (cell_serves(first, p, n, s)) { return; }
-    let more = min(bitcast<u32>(cell_data[first * CELL_WORDS + 7u].y), 3u);
+    let more = min(bitcast<u32>(cell_data[first * CELL_WORDS + CELL_INFO].y), 3u);
     for (var v = 1u; v <= more; v++) {
-        let slot = cell_find(cell_variant(key, v));
+        let slot = cell_lookup(cell_variant(key, v));
         if (slot == NONE || cell_serves(slot, p, n, s)) { return; }
     }
     if (more < 3u) {
         cell_make(cell_variant(key, more + 1u), level, p, n, mesh);
-        cell_data[first * CELL_WORDS + 7u].y = bitcast<f32>(more + 1u);
+        let info = cell_data[first * CELL_WORDS + CELL_INFO];
+        cell_data[first * CELL_WORDS + CELL_INFO] = vec4<f32>(info.x, bitcast<f32>(more + 1u), info.zw);
     }
 }
 
-// The cells' bounce light around point `p` (normal `n`) at `level`: the
-// eight cells around it with its normal's bucket, trilinearly, each weighed
-// by its normal's agreement and only where its plane passes near `p`
-// (a cell across a thin wall faces the other way or lies off the plane).
-struct CellRead {
-    ch: array<vec3<f32>, 5>,
+// The cells' bounce light around point `p` (normal `n`) at `level`, from
+// their shading records: the eight cells around it with its normal's
+// bucket, trilinearly, each weighed by its normal's agreement (turned to
+// `n` by its gradient) and only where its plane passes near `p` (a cell
+// across a thin wall faces the other way or lies off the plane).
+struct CellLight {
+    e: vec3<f32>,
     weight: f32,
-    held: f32,
-    // The least harmonic mean distance of the cells' hits.
     reach: f32,
+    // Whether the cell holding the point served it (else it is asked for).
+    own: bool,
+    // The trilinear weights of the cells that served (their coverage).
+    cover: f32,
+    // The fewest bounces the cells that served hold.
+    held: f32,
 };
 
-fn cell_read(p: vec3<f32>, n: vec3<f32>, level: u32) -> CellRead {
-    var out: CellRead;
-    out.ch = array<vec3<f32>, 5>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
-    out.weight = 0.0;
-    out.held = 15.0;
-    out.reach = 1e30;
+// One cell's share of a read, from its info and record (`CELL_INFO`
+// on): into `out` with trilinear weight `tw`.
+fn cell_add_record(out: ptr<function, CellLight>, pn: vec4<f32>, er: vec4<f32>, gh: vec4<f32>, p: vec3<f32>, n: vec3<f32>, s: f32, tw: f32, own: bool) {
+    let agree = dot(pn.xyz, n);
+    if (gh.w < 1.0 || agree < 0.5 || abs(dot(p, pn.xyz) - pn.w) > 0.5 * s) { return; }
+    let w = tw * agree;
+    let turn = clamp(1.0 + dot(gh.xyz, n - pn.xyz), 0.0, 2.0);
+    (*out).e += (w * turn) * er.xyz;
+    (*out).weight += w;
+    (*out).reach = min((*out).reach, er.w);
+    (*out).own = (*out).own || own;
+    (*out).cover += tw;
+    (*out).held = min((*out).held, gh.w);
+}
+
+fn cell_add_light(out: ptr<function, CellLight>, slot: u32, p: vec3<f32>, n: vec3<f32>, s: f32, tw: f32, own: bool) {
+    let at = slot * CELL_WORDS + CELL_SHADE;
+    cell_add_record(out, cell_data[at], cell_data[at + 1u], cell_data[at + 2u], p, n, s, tw, own);
+}
+
+fn cell_read_light(p: vec3<f32>, n: vec3<f32>, level: u32) -> CellLight {
+    var out = CellLight(vec3<f32>(0.0), 0.0, 1e30, false, 0.0, 15.0);
     let s = cell_size(level);
+    let bucket = cell_bucket(n);
     let g = p / s - vec3<f32>(0.5);
     let base = vec3<i32>(floor(g));
     let f = g - floor(g);
-    let bucket = cell_bucket(n);
+    let mine = vec3<i32>(floor(p / s));
+    let mask = vc.cells.x - 1u;
     for (var k = 0u; k < 8u; k++) {
         let o = vec3<u32>(k & 1u, (k >> 1u) & 1u, (k >> 2u) & 1u);
-        let key = cell_key(level, base + vec3<i32>(o), bucket);
-        let first = cell_find(key);
-        if (first == NONE) { continue; }
-        let t = select(vec3<f32>(1.0) - f, f, vec3<bool>(o.x == 1u, o.y == 1u, o.z == 1u));
+        let c = base + vec3<i32>(o);
+        let key = cell_key(level, c, bucket);
+        // The first probe's slot with its record, in one line: one round
+        // of loads where the key sits at its home slot (most).
+        let home = vc_hash(key) & mask;
+        let at = home * CELL_WORDS + CELL_INFO;
+        let info = cell_data[at];
+        let pn = cell_data[at + 1u];
+        let er = cell_data[at + 2u];
+        let gh = cell_data[at + 3u];
+        let mirror = cell_mirror(cell_fingerprint(key));
+        var first = home;
+        if (bitcast<u32>(info.z) != mirror) {
+            if (bitcast<u32>(info.z) == 0u) { continue; }
+            first = cell_lookup(key);
+            if (first == NONE) { continue; }
+        }
+        let t = select(vec3<f32>(1.0) - f, f, o == vec3<u32>(1u));
         let tw = t.x * t.y * t.z;
-        let more = min(bitcast<u32>(cell_data[first * CELL_WORDS + 7u].y), 3u);
-        for (var v = 0u; v <= more; v++) {
-            var slot = first;
-            if (v > 0u) { slot = cell_find(cell_variant(key, v)); }
-            if (slot == NONE) { continue; }
-            let at = slot * CELL_WORDS;
-            let nl = cell_data[at + 1u];
-            if (nl.w < 1.0) { continue; }
-            let agree = dot(nl.xyz, n);
-            if (agree < 0.5) { continue; }
-            let pl = cell_data[at];
-            if (abs(dot(p - pl.xyz, nl.xyz)) > 0.5 * s) { continue; }
-            let w = tw * agree;
-            if (w <= 0.0) { continue; }
-            out.weight += w;
-            out.held = min(out.held, nl.w);
-            out.reach = min(out.reach, cell_data[at + 5u].w);
-            // Its light turned to the normal `n` (first order in the
-            // normal's change).
-            let g = vec3<f32>(cell_data[at + 2u].w, cell_data[at + 3u].w, cell_data[at + 4u].w);
-            let turn = clamp(1.0 + dot(g, n - nl.xyz), 0.0, 2.0);
-            for (var c = 0u; c < 5u; c++) { out.ch[c] += (w * turn) * cell_data[at + 2u + c].xyz; }
-            cell_data[at + 7u].z = bitcast<f32>(vc.counts.y);
+        let own = all(c == mine);
+        if (first == home) {
+            cell_add_record(&out, pn, er, gh, p, n, s, tw, own);
+        } else {
+            cell_add_light(&out, first, p, n, s, tw, own);
+        }
+        // Further variants (rare: curved surfaces, parallel planes).
+        var more = bitcast<u32>(info.y);
+        if (first != home) { more = bitcast<u32>(cell_data[first * CELL_WORDS + CELL_INFO].y); }
+        more = min(more, 3u);
+        if (more > 0u) {
+            for (var vv = 1u; vv <= more; vv++) {
+                let slot = cell_lookup(cell_variant(key, vv));
+                if (slot != NONE) { cell_add_light(&out, slot, p, n, s, tw, own); }
+            }
         }
     }
-    if (out.weight > 0.0) {
-        for (var c = 0u; c < 5u; c++) { out.ch[c] /= out.weight; }
-    }
+    if (out.weight > 0.0) { out.e /= out.weight; }
     return out;
 }
 
@@ -3078,39 +3142,65 @@ fn cell_irradiance_of(ch: array<vec3<f32>, 5>) -> vec3<f32> {
 
 // Cells at most this share of their hits' harmonic mean distance across
 // serve a point (as irradiance caching's records' radii); larger ones near
-// other surfaces hand over to finer cells, up to three levels.
+// other surfaces hand over to finer cells, up to three levels finer.
 const CELL_REACH: f32 = 0.5;
 
 // Bounce light at point `p` (normal `n`, on object `mesh`, `d` from the
 // camera) from the cells: its level's, else up to three coarser; finer
 // where those are large against their hits' distances; with `ask`, the
 // cell at each level read first is asked for where it has none.
-fn cell_light(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {
-    var level = cell_level(d);
-    var r: CellRead;
-    var found = false;
-    for (var k = 0u; k < 4u; k++) {
-        r = cell_read(p, n, level + k);
-        if (k == 0u && r.weight < 0.25 && ask) { cell_ask(p, n, level, mesh); }
-        if (r.weight > 0.05) {
-            level += k;
-            found = true;
-            break;
+// The hits' distance of the cell holding point `p` at `level` that serves
+// it (its first variant, else the others), or a negative number if none
+// does yet.
+fn cell_probe(p: vec3<f32>, n: vec3<f32>, level: u32) -> f32 {
+    let s = cell_size(level);
+    let key = cell_key(level, vec3<i32>(floor(p / s)), cell_bucket(n));
+    let first = cell_lookup(key);
+    if (first == NONE) { return -1.0; }
+    let more = min(bitcast<u32>(cell_data[first * CELL_WORDS + CELL_INFO].y), 3u);
+    for (var v = 0u; v <= more; v++) {
+        var slot = first;
+        if (v > 0u) { slot = cell_lookup(cell_variant(key, v)); }
+        if (slot == NONE) { continue; }
+        let at = slot * CELL_WORDS + CELL_SHADE;
+        let pn = cell_data[at];
+        let gh = cell_data[at + 2u];
+        if (gh.w >= 1.0 && dot(pn.xyz, n) >= 0.5 && abs(dot(p, pn.xyz) - pn.w) <= 0.5 * s) {
+            return cell_data[at + 1u].w;
         }
     }
-    if (!found) { return vec3<f32>(0.0); }
-    var light = cell_irradiance_of(r.ch);
-    for (var k = 0u; k < 3u; k++) {
-        if (level == 0u || r.reach * CELL_REACH >= cell_size(level)) { break; }
-        level -= 1u;
-        let f = cell_read(p, n, level);
-        if (f.weight < 0.25 && ask) { cell_ask(p, n, level, mesh); }
-        if (f.weight <= 0.05) { break; }
-        // Partly covered by finer cells: blended by their weight.
-        light = mix(light, cell_irradiance_of(f.ch), min(f.weight, 1.0));
-        r = f;
+    return -1.0;
+}
+
+fn cell_light(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {
+    let level = cell_level(d);
+    // Contact: the coarsest level at most `CELL_REACH` of the hits'
+    // distance of the cell holding the point (at most three finer), from
+    // that one cell; then the eight around the point there once.
+    var fine = level;
+    let reach = cell_probe(p, n, level);
+    if (reach >= 0.0) {
+        let want = u32(max(floor(log2(max(reach * CELL_REACH, 1e-6) / cell_base())), 0.0));
+        if (want < level) { fine = max(want, max(level, 3u) - 3u); }
     }
-    return light;
+    let r = cell_read_light(p, n, fine);
+    if (!r.own && ask) { cell_ask(p, n, fine, mesh); }
+    if (fine < level) {
+        // Finer cells covering the point whole stand alone; partly, they
+        // blend with its own level's by their coverage.
+        if (r.cover >= 0.99) { return r.e; }
+        let b = cell_read_light(p, n, level);
+        if (b.weight <= 0.05) { return select(vec3<f32>(0.0), r.e, r.weight > 0.05); }
+        if (r.weight <= 0.05) { return b.e; }
+        return mix(b.e, r.e, min(r.cover, 1.0));
+    }
+    if (r.weight > 0.05) { return r.e; }
+    // None at its level yet: coarser levels in turn.
+    for (var k = 1u; k < 4u; k++) {
+        let c = cell_read_light(p, n, level + k);
+        if (c.weight > 0.05) { return c.e; }
+    }
+    return vec3<f32>(0.0);
 }
 
 // Fog (M18): the extinction at height `z` of a layer with extinction

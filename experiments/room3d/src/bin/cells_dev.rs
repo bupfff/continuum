@@ -1,8 +1,9 @@
 //! Development (not a gate): world-space bounce cells (M35,
 //! `CacheOptions::bounce_cells`). Renders a scorecard scene (`CELLS_SCENE`,
-//! the room by default; `CELLS_CLAY=1` in clay) at 640×360 with cells on
+//! the room by default, or `leak`, `scorecard::leak_case`; `CELLS_CLAY=1`
+//! in clay) at 640×360 with cells on
 //! (`CELLS_OFF=1`: the defaults) until settled or `CELLS_FRAMES` frames
-//! (600), printing the cells' counters every 20 frames; then, with
+//! (600; `CELLS_SIZE=full`: 1280×720), printing the cells' counters every 20 frames; then, with
 //! `CELLS_QUALITY=1`, the settled image against Cycles (`scorecard::
 //! quality`). The scorecard's `SC_CELL_*` settings apply.
 //!
@@ -23,7 +24,9 @@ fn main() -> std::io::Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(600);
-    let (_, build) = cases(&root.join("assets"))
+    let mut all = cases(&root.join("assets"));
+    all.push(("leak", Box::new(leak_case) as Build));
+    let (_, build) = all
         .into_iter()
         .find(|(n, _)| *n == name)
         .expect("a scorecard scene");
@@ -32,7 +35,17 @@ fn main() -> std::io::Result<()> {
         case = clay(case);
     }
     case.bounce_cells = Some(std::env::var_os("CELLS_OFF").is_none());
-    let (w, h) = (QW, QH);
+    // `CELLS_NO_BOUNCE=1`: no bounce light at all (pages' off, no cells).
+    if std::env::var_os("CELLS_NO_BOUNCE").is_some() {
+        case.bounce_cells = Some(false);
+        case.bounce_light = Some(false);
+    }
+    // `CELLS_SIZE=full`: 1280×720.
+    let (w, h) = if std::env::var("CELLS_SIZE").is_ok_and(|v| v == "full") {
+        (W, H)
+    } else {
+        (QW, QH)
+    };
     let mut r = case.renderer((w, h), CacheOptions::default());
     let view = target(&r, (w, h));
     case.pose(&mut r, 0.0);
@@ -52,13 +65,15 @@ fn main() -> std::io::Result<()> {
                     recent.iter().map(g).sum()
                 };
                 println!(
-                    "frame {f} ({:.1} s, {ms:.1} ms): cells {} (last 20: made {}, gathered {}, missed {}), queued {}, pages baked {}, requests {}, fallback {}, misses by cause {:?}",
+                    "frame {f} ({:.1} s, {ms:.1} ms): cells {} (last 20: made {}, gathered {}, missed {}), queued {}, planned {} in {:.2} ms, pages baked {}, requests {}, fallback {}, misses by cause {:?}",
                     start.elapsed().as_secs_f64(),
                     s.cells,
                     sum(|s| s.cells_made),
                     sum(|s| s.cells_gathered),
                     sum(|s| s.cells_missed),
                     s.cells_queued,
+                    s.cells_planned,
+                    s.gpu_cells_ms,
                     sum(|s| s.pages_baked),
                     s.requests,
                     s.fallback_pixels,
@@ -72,6 +87,99 @@ fn main() -> std::io::Result<()> {
         }
     }
     println!("settled: {settled:?}");
+    // `CELLS_CHECK=1`: slots whose key is set against their data.
+    if std::env::var_os("CELLS_CHECK").is_some()
+        && let Some((keys, data)) = r.read_cells()
+    {
+        let keys: &[u32] = bytemuck::cast_slice(&keys);
+        let data: &[[f32; 4]] = bytemuck::cast_slice(&data);
+        let slots = data.len() / 12;
+        let (mut set, mut broken) = (0, 0);
+        for i in 0..slots {
+            if keys[i] == 0 {
+                continue;
+            }
+            set += 1;
+            let info = data[i * 12 + 8];
+            if info[2].to_bits() == 0 {
+                broken += 1;
+                if broken <= 5 {
+                    println!(
+                        "broken slot {i}: key {:08x}, point {:?}, normal {:?}, info {:?}",
+                        keys[i],
+                        data[i * 12],
+                        data[i * 12 + 1],
+                        info.map(f32::to_bits)
+                    );
+                }
+            }
+        }
+        println!("slots with a key {set}, without their data {broken}");
+        // Each gathered cell's hits' harmonic mean distance over its size
+        // (the base size from the first level-0 cell's... the ratio by
+        // level).
+        let mut by_level = [[0u32; 6]; 12];
+        for i in 0..slots {
+            if keys[i] == 0 || data[i * 12 + 1][3] < 1.0 {
+                continue;
+            }
+            let level = (data[i * 12][3] as usize).min(11);
+            let reach = data[i * 12 + 5][3];
+            let size = 0.04 * 2f32.powi(level as i32);
+            // In base sizes: reach / size / base, binned by log2.
+            let r = reach / size;
+            let bin = (r.max(1e-6).log2().floor() as i32 + 1).clamp(0, 5) as usize;
+            by_level[level][bin] += 1;
+        }
+        for (l, b) in by_level.iter().enumerate() {
+            if b.iter().sum::<u32>() > 0 {
+                println!(
+                    "level {l}: reach/size <1/2 {} <1 {} <2 {} <4 {} <8 {} more {}",
+                    b[0], b[1], b[2], b[3], b[4], b[5]
+                );
+            }
+        }
+    }
+    // The settled frame: the median of 60 more.
+    if settled.is_some() {
+        let mut times: Vec<f64> = (0..60)
+            .map(|_| {
+                let t = Instant::now();
+                r.render(case.camera, &view);
+                r.wait();
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!("settled frame: median {:.2} ms", times[30]);
+        // `CELLS_PROFILE=1`: each pass alone (the median of 9 frames).
+        if std::env::var_os("CELLS_PROFILE").is_some() {
+            let profiles: Vec<_> = (0..9)
+                .map(|_| r.render_profiled(case.camera, &view))
+                .collect();
+            let n = profiles[0].camera_passes.len();
+            for k in 0..n {
+                let mut t: Vec<f64> = profiles
+                    .iter()
+                    .map(|p| p.camera_passes[k].1.as_secs_f64() * 1e3)
+                    .collect();
+                t.sort_by(f64::total_cmp);
+                println!("  {}: {:.3} ms", profiles[0].camera_passes[k].0, t[4]);
+            }
+            for k in 0..8 {
+                let (name, _) = profiles[0].bake_passes[k];
+                if name.is_empty() {
+                    continue;
+                }
+                let mut t: Vec<f64> = profiles
+                    .iter()
+                    .map(|p| p.bake_passes[k].1.as_secs_f64() * 1e3)
+                    .collect();
+                t.sort_by(f64::total_cmp);
+                println!("  bake {name}: {:.3} ms", t[4]);
+            }
+        }
+    }
     if std::env::var_os("CELLS_QUALITY").is_some() {
         let q = quality(&case, &card_out)?;
         println!(

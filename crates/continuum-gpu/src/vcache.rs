@@ -359,7 +359,7 @@ pub struct CacheOptions {
     /// budget leaves after its pages, `CELL_COST` units each, and at
     /// least 64.
     pub cell_budget: u32,
-    /// Slots in the cells' table (a power of two; 136 bytes each with the
+    /// Slots in the cells' table (a power of two; 200 bytes each with the
     /// queue).
     pub cell_slots: u32,
     /// Capped cones handed to rays (M32): with the area pass (hardware
@@ -818,6 +818,8 @@ pub struct CacheStats {
     pub cells: u32,
     /// Cells planned to gather in the frame.
     pub cells_planned: u32,
+    /// The GPU time of the cells' gathers (with timestamps; 0 if unknown).
+    pub gpu_cells_ms: f32,
     /// Diagnostics (M35 development): hits without a cell's light, so far,
     /// by why their own cell did not serve (absent, not gathered, normal,
     /// plane, else).
@@ -1372,7 +1374,7 @@ struct Readback {
 /// tail, cells made, cells gathered, the gather's start and count, misses),
 /// and a slot's bytes.
 const CELL_HEADER: u32 = 16;
-const CELL_BYTES: u64 = 128;
+const CELL_BYTES: u64 = 192;
 /// The header's bytes read back each frame.
 const CELL_STATS_BYTES: u64 = 64;
 /// A cell's gather in bake units (sun texels' worth): about a bounce
@@ -1395,7 +1397,7 @@ fn cell_queue(options: &CacheOptions) -> u32 {
 /// work counters (with `KernelOptions::count_work`).
 const STATS_BYTES: u64 = 64;
 /// Four GPU timestamps after the counters in each readback.
-const TIMESTAMP_BYTES: u64 = 32;
+const TIMESTAMP_BYTES: u64 = 48;
 
 /// Table entries updated per frame at most before the whole table is sent.
 const UPDATES_CAPACITY: usize = 1 << 17;
@@ -1595,6 +1597,10 @@ pub(crate) struct VirtualCache {
     cells_seen: [u32; 3],
     /// Cells planned to gather in the frame (M35).
     cells_now: u32,
+    /// A gather's GPU time, measured and smoothed (0 until known).
+    cell_ms: f32,
+    /// The frame time the cells may fill to (0: no frame target).
+    cells_target_ms: f32,
     /// Cells waiting as last read back: queued, and made in that frame.
     cells_waiting: u32,
     /// The current bake budget (cones per frame).
@@ -2010,7 +2016,7 @@ impl VirtualCache {
                     } else {
                         128
                     },
-                    wgpu::BufferUsages::empty(),
+                    wgpu::BufferUsages::COPY_SRC,
                 ),
             ),
             // Texels for rays to wide lights (M5 gate 15): a count, then
@@ -2217,6 +2223,8 @@ impl VirtualCache {
             used_requested: false,
             cells_seen: [0; 3],
             cells_now: 0,
+            cell_ms: 0.0,
+            cells_target_ms: 0.0,
             cells_waiting: 0,
             budget: if options.frame_target_ms > 0.0 {
                 START_BUDGET.min(options.bake_budget as f32)
@@ -2232,7 +2240,7 @@ impl VirtualCache {
                     set: device.create_query_set(&wgpu::QuerySetDescriptor {
                         label: Some("cache timestamps"),
                         ty: wgpu::QueryType::Timestamp,
-                        count: 4,
+                        count: 6,
                     }),
                     resolve: device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("timestamp resolve"),
@@ -3435,7 +3443,7 @@ impl VirtualCache {
     pub(crate) fn encode_timestamps(&self, encoder: &mut wgpu::CommandEncoder) {
         let Some(timer) = &self.timer else { return };
         let r = &self.readbacks[(self.frame % 2) as usize];
-        encoder.resolve_query_set(&timer.set, 0..4, &timer.resolve, 0);
+        encoder.resolve_query_set(&timer.set, 0..6, &timer.resolve, 0);
         encoder.copy_buffer_to_buffer(
             &timer.resolve,
             0,
@@ -3585,6 +3593,9 @@ impl VirtualCache {
             }
             self.budget = self.budget.clamp(MIN_BUDGET.min(cap_most), cap_most);
         }
+        // The cells' time (M35): the frame target, with the pages' allowance
+        // where rendering alone overruns it (M22 gate 5).
+        self.cells_target_ms = if target > 0.0 { limit(target) } else { 0.0 };
         // The frame period's cap (M14 gate 9), with a frame target only.
         let budget_ms = self.dialed_ms(self.options.frame_budget_ms);
         if budget_ms > 0.0
@@ -3622,12 +3633,25 @@ impl VirtualCache {
         // read back are not counted yet).
         self.cells_now = 0;
         if self.options.bounce_cells {
-            let left = (self.budget as u32).saturating_sub(self.spent) / CELL_COST;
+            // With a frame target and a measured gather: the time the model
+            // leaves after the pages planned; else the units the budget
+            // leaves, `CELL_COST` each.
+            let target = self.cells_target_ms;
+            let timed = self.timer.is_some()
+                && self.model_frame > 0
+                && self.model_frame + 32 >= self.frame
+                && self.cell_ms > 0.0;
+            let left = if target > 0.0 && timed {
+                let m = &self.model;
+                let ms = target - m.render - m.latency - m.cost * self.spent as f32;
+                (ms.max(0.0) / self.cell_ms) as u32
+            } else {
+                (self.budget as u32).saturating_sub(self.spent) / CELL_COST
+            };
             self.cells_now = left
                 .max(CELL_FLOOR)
                 .min(self.cells_waiting + CELL_FLOOR)
                 .min(self.cell_budget());
-            self.spent += self.cells_now * CELL_COST;
         }
         // `collect` adds its wait to `waiting`.
         self.planning += start.elapsed().saturating_sub(self.waiting);
@@ -3769,7 +3793,7 @@ impl VirtualCache {
                 let t = b.wrapping_sub(a) as f64 * timer.period as f64 * 1e-6;
                 (a != 0 && b > a && t < 1000.0).then_some(t as f32)
             };
-            let baked = record.pages_baked > 0 || record.cells_planned > 0 || moved;
+            let baked = record.pages_baked > 0 || moved;
             let bake = if baked {
                 ms(stamps[0], stamps[1])
             } else {
@@ -3777,6 +3801,20 @@ impl VirtualCache {
             };
             // The bake's span must end before the camera passes' begins.
             let ordered = !baked || stamps[1] <= stamps[2];
+            // The cells' gathers (M35): their own span, and their cost each.
+            if record.cells_planned > 0
+                && let Some(t) = ms(stamps[4], stamps[5])
+            {
+                record.gpu_cells_ms = t;
+                if record.cells_gathered >= 32 {
+                    let each = t / record.cells_gathered as f32;
+                    self.cell_ms = if self.cell_ms > 0.0 {
+                        0.8 * self.cell_ms + 0.2 * each
+                    } else {
+                        each
+                    };
+                }
+            }
             if let (Some(bake), Some(render), true) = (bake, ms(stamps[2], stamps[3]), ordered) {
                 record.gpu_bake_ms = bake;
                 record.gpu_render_ms = render;

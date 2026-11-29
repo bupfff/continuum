@@ -2207,23 +2207,28 @@ var<workgroup> cell_gen: array<f32, 64>;
 var<workgroup> cell_any: array<f32, 64>;
 var<workgroup> cell_turn: array<vec3<f32>, 64>;
 var<workgroup> cell_near: array<f32, 64>;
+var<workgroup> cell_more: array<vec3<f32>, 64>;
+var<workgroup> cell_turn_more: array<vec3<f32>, 64>;
 
 // A hit's own bounce light from the cells there (at its own level, at
 // least the gathering cell's and its bin's footprint; coarser where none
-// there takes it), into `sum` weighed by its albedo: the bounces the cells
-// hold, or -1 where none is there yet (the cell at its level is then asked
-// for). Re-gathering adds a bounce a round, as Jacobi iterations do.
-fn cell_hit_more(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<function, array<vec3<f32>, 5>>, level: u32) -> f32 {
+// there takes it), into `more` weighed by its albedo: the bounces the
+// cells hold, or -1 where none is there yet (the cell at its level is then
+// asked for). Re-gathering adds a bounce a round, as Jacobi iterations do.
+fn cell_hit_more(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, more: ptr<function, vec3<f32>>, level: u32) -> f32 {
     let p = apex + dir * hit.distance;
     let tv = 3u * hit.tri;
     let geometric = normal_to_world(hit.mesh, cross(tris[tv + 1u].xyz - tris[tv].xyz, tris[tv + 2u].xyz - tris[tv].xyz));
     if (dot(geometric, dir) > 0.0) { return 15.0; }
     let at_level = max(max(cell_level(length(p - camera.eye.xyz)), level), cell_level_of(hit.distance * IND_BIN_ANGLE));
+    // The cells' shading records (one load round a cell): the hit's light
+    // past its direct goes in as absolute radiance, with emission (static
+    // lights in M35).
     for (var k = 0u; k < 4u; k++) {
-        let r = cell_read(p, hit.normal, at_level + k);
+        let r = cell_read_light(p, hit.normal, at_level + k);
         if (r.weight > 0.05) {
             let reflect = bounce_albedo(hit.mesh, hit.tri, p, hit.distance * IND_BIN_ANGLE) * (w / 3.14159265);
-            for (var c = 0u; c < 5u; c++) { (*sum)[c] += reflect * r.ch[c]; }
+            *more += reflect * r.e;
             return r.held;
         }
     }
@@ -2235,7 +2240,7 @@ fn cell_hit_more(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<fun
     let own = cell_find(key);
     var why = 8u;
     if (own != NONE) {
-        let more = bitcast<u32>(cell_data[own * CELL_WORDS + 7u].y);
+        let more = bitcast<u32>(cell_data[own * CELL_WORDS + CELL_INFO].y);
         var served = NONE;
         for (var v = 0u; v <= min(more, 3u); v++) {
             var slot = own;
@@ -2251,11 +2256,12 @@ fn cell_hit_more(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<fun
 }
 
 // One workgroup per queued cell: the hemicube's 192 bins × the bounce rays
-// a bin from its point; at each hit, direct light and sky by rays
-// (`far_gather`) and the hit's own bounce light from the cells there. The
-// cell then holds one bounce more than the fewest its hits held (none
-// asked for counts as none), and is queued again while short of the
-// target, at most 12 gathers.
+// a bin from its point. Its first gather takes direct light and sky at each
+// hit by rays (`far_gather`), kept in its channels (a static scene's never
+// change); every gather takes the hits' own bounce light from the cells
+// there (absolute, word 7). The cell then holds one bounce more than the
+// fewest its hits held (none asked for counts as none), and is queued again
+// while short of the target, at most 12 gathers.
 @compute @workgroup_size(64)
 fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     lane = li;
@@ -2275,22 +2281,27 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     let at = slot * CELL_WORDS;
     let pl = cell_data[at];
     let nl = cell_data[at + 1u];
-    let info = cell_data[at + 7u];
+    let info = cell_data[at + CELL_INFO];
     // (A queue entry overwritten before its gather may name an empty slot.)
     if (dot(nl.xyz, nl.xyz) < 0.25) { return; }
     let n = normalize(nl.xyz);
     let level = u32(pl.w);
     let mesh = bitcast<u32>(info.x);
     let apex = pl.xyz + n * surface_offset(length(pl.xyz));
+    let first = bitcast<u32>(cell_data[at + 6u].w) == 0u;
     var sum = array<vec3<f32>, 5>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    var more = vec3<f32>(0.0);
     var lack = 0.0;
     var gen = 15.0;
     var any = 0.0;
     // The light's rotational gradient (Ward and Heckbert 1992): each bin's
-    // light times its solid angle along its direction across the normal.
+    // light times its solid angle along its direction across the normal;
+    // its direct part from the first gather (kept, absolute), the hits'
+    // bounce light's every gather.
     var turn = vec3<f32>(0.0);
     // The hits' inverse distances, for their harmonic mean (no hit: none).
     var near = 0.0;
+    var turn_more = vec3<f32>(0.0);
     let lum = vec3<f32>(0.2126, 0.7152, 0.0722);
     let rays = bounce_rays_a_bin();
     for (var b = li; b < IND_BINS; b += 64u) {
@@ -2300,12 +2311,17 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
             let hit = hw_bounce_hit(apex, dir, mesh);
             if (hit.mesh == NONE) { continue; }
             any = 1.0;
-            near += 1.0 / max(hit.distance, 1e-4);
-            let was = dot(cell_irradiance_of(sum), lum);
-            far_gather(apex, dir, hit, wb, &sum, vec3<u32>(slot, b, q));
-            let held = cell_hit_more(apex, dir, hit, wb, &sum, level);
             let cos_t = max(dot(dir, n), 0.1);
-            turn += (dot(cell_irradiance_of(sum), lum) - was) / cos_t * (dir - n * dot(dir, n));
+            let across = (dir - n * dot(dir, n)) / cos_t;
+            if (first) {
+                let was = dot(cell_irradiance_of(sum), lum);
+                near += 1.0 / max(hit.distance, 1e-4);
+                far_gather(apex, dir, hit, wb, &sum, vec3<u32>(slot, b, q));
+                turn += (dot(cell_irradiance_of(sum), lum) - was) * across;
+            }
+            let was_more = dot(more, lum);
+            let held = cell_hit_more(apex, dir, hit, wb, &more, level);
+            turn_more += (dot(more, lum) - was_more) * across;
             if (held < 0.0) {
                 lack += wb;
                 gen = 0.0;
@@ -2315,20 +2331,26 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
         }
     }
     for (var c = 0u; c < 5u; c++) { cell_partial[li * 5u + c] = sum[c]; }
+    cell_more[li] = more;
     cell_lack[li] = lack;
     cell_gen[li] = gen;
     cell_any[li] = any;
     cell_turn[li] = turn;
     cell_near[li] = near;
+    cell_turn_more[li] = turn_more;
     workgroupBarrier();
     for (var hh = 32u; hh > 0u; hh >>= 1u) {
         if (li < hh) {
-            for (var c = 0u; c < 5u; c++) { cell_partial[li * 5u + c] += cell_partial[(li + hh) * 5u + c]; }
+            if (first) {
+                for (var c = 0u; c < 5u; c++) { cell_partial[li * 5u + c] += cell_partial[(li + hh) * 5u + c]; }
+                cell_turn[li] += cell_turn[li + hh];
+                cell_near[li] += cell_near[li + hh];
+            }
+            cell_more[li] += cell_more[li + hh];
+            cell_turn_more[li] += cell_turn_more[li + hh];
             cell_lack[li] += cell_lack[li + hh];
             cell_gen[li] = min(cell_gen[li], cell_gen[li + hh]);
             cell_any[li] = max(cell_any[li], cell_any[li + hh]);
-            cell_turn[li] += cell_turn[li + hh];
-            cell_near[li] += cell_near[li + hh];
         }
         workgroupBarrier();
     }
@@ -2336,33 +2358,46 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
         let wanted = f32(max(vc.cells2.x, 1u));
         // With no hit at all (open sky), nothing more to gather.
         let held = select(wanted, min(1.0 + cell_gen[0], 15.0), cell_any[0] > 0.0);
-        var before: array<vec3<f32>, 5>;
-        var after: array<vec3<f32>, 5>;
-        for (var c = 0u; c < 5u; c++) {
-            before[c] = cell_data[at + 2u + c].xyz;
-            after[c] = cell_partial[c];
+        let gathers = bitcast<u32>(cell_data[at + 6u].w) + 1u;
+        var ch: array<vec3<f32>, 5>;
+        let was_more = cell_data[at + 7u].xyz;
+        var was = 0.0;
+        var turn_direct: vec3<f32>;
+        var reach: f32;
+        if (first) {
+            for (var c = 0u; c < 5u; c++) { ch[c] = cell_partial[c]; }
+            turn_direct = cell_turn[0];
+            reach = f32(IND_BINS * rays) / max(cell_near[0], 1e-8);
+        } else {
+            for (var c = 0u; c < 5u; c++) { ch[c] = cell_data[at + 2u + c].xyz; }
+            turn_direct = vec3<f32>(cell_data[at + 2u].w, cell_data[at + 3u].w, cell_data[at + 4u].w);
+            reach = cell_data[at + 5u].w;
+            was = dot(cell_irradiance_of(ch), lum) + dot(was_more, lum);
         }
-        // The gradient over the light (bounded: a cell serves normals within
-        // 60°).
-        let total = dot(cell_irradiance_of(after), lum);
-        var g = cell_turn[0] / max(total, 1e-8);
+        // The gradient over the light (bounded: a cell serves normals
+        // within 60°).
+        let total = dot(cell_irradiance_of(ch), lum) + dot(cell_more[0], lum);
+        var g = (turn_direct + cell_turn_more[0]) / max(total, 1e-8);
         if (length(g) > 2.0) { g *= 2.0 / length(g); }
-        let reach = f32(IND_BINS * rays) / max(cell_near[0], 1e-8);
         for (var c = 0u; c < 5u; c++) {
-            let gw = select(select(0.0, reach, c == 3u), g[min(c, 2u)], c < 3u);
-            cell_data[at + 2u + c] = vec4<f32>(after[c], gw);
+            var gw = bitcast<f32>(gathers);
+            if (c < 3u) { gw = turn_direct[c]; } else if (c == 3u) { gw = reach; }
+            cell_data[at + 2u + c] = vec4<f32>(ch[c], gw);
         }
+        cell_data[at + 7u] = vec4<f32>(cell_more[0], 0.0);
         cell_data[at + 1u] = vec4<f32>(n, max(held, 1.0));
-        let gathers = bitcast<u32>(info.w) + 1u;
-        cell_data[at + 7u].w = bitcast<f32>(gathers);
+        // Shading's record: the light with the lights' radiances now (a
+        // light's colour change needs a re-gather; static lights in M35).
+        let e = cell_irradiance_of(ch) + cell_more[0];
+        cell_data[at + CELL_SHADE + 1u] = vec4<f32>(e, reach);
+        cell_data[at + CELL_SHADE + 2u] = vec4<f32>(g, max(held, 1.0));
         atomicAdd(&cell_keys[h + CELL_GATHERED], 1u);
         if (cell_lack[0] > 0.0) { atomicAdd(&cell_keys[h + CELL_MISSED], 1u); }
         // Settled once a gather with every hit's cell there changes it by
         // under 2%: between two gathers of a cell, every other queued cell
         // gathers once (the queue is first in, first out).
-        let was = dot(cell_irradiance_of(before), lum);
-        let now = total;
-        let still = gathers >= 2u && cell_lack[0] == 0.0 && abs(now - was) <= 0.02 * max(now, 1e-6);
+        let now = dot(e, lum);
+        let still = !first && cell_lack[0] == 0.0 && abs(now - was) <= 0.02 * max(now, 1e-6);
         if (held < wanted && gathers < 12u && !still) { cell_enqueue(slot); }
     }
 }
