@@ -898,7 +898,7 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
     // Development: `SC_PROFILE=1` profiles ten more moving frames.
     if std::env::var_os("SC_PROFILE").is_some() {
         let mut bake = std::collections::BTreeMap::<&str, f64>::new();
-        let mut passes = [0.0f64; 16];
+        let mut passes: Vec<(&'static str, f64)> = Vec::new();
         let (mut posing, mut rendering) = (0.0, 0.0);
         for k in 0..10 {
             let t = Instant::now();
@@ -910,8 +910,11 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
             rendering += t.elapsed().as_secs_f64() * 100.0;
             case.pose(&mut r, (MOTION_FRAMES + k) as f32 / 60.0 + 0.5 / 60.0);
             let p = r.render_profiled(case.camera_at(1.0), &view);
-            for (i, d) in p.passes.iter().enumerate() {
-                passes[i] += d.as_secs_f64() * 100.0;
+            for (i, (name, d)) in p.camera_passes.iter().enumerate() {
+                if passes.len() <= i {
+                    passes.push((name, 0.0));
+                }
+                passes[i].1 += d.as_secs_f64() * 100.0;
             }
             for (label, d) in p.bake_passes {
                 if !label.is_empty() {
@@ -936,9 +939,8 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
         let b: Vec<String> = bake.iter().map(|(k, t)| format!("{k} {t:.2}")).collect();
         let c: Vec<String> = passes
             .iter()
-            .enumerate()
-            .filter(|(_, t)| **t > 0.05)
-            .map(|(i, t)| format!("{i}: {t:.2}"))
+            .filter(|(_, t)| *t > 0.05)
+            .map(|(name, t)| format!("{name} {t:.2}"))
             .collect();
         println!(
             "  {}: posing {posing:.2} ms, render and wait {rendering:.2} ms a frame",

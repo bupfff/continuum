@@ -1448,6 +1448,17 @@ impl MaskConeKernel {
         pipeline
     }
 
+    /// The entry point a pipeline this kernel built runs (diagnostics: named
+    /// passes in profiles); empty if not one of its own.
+    #[doc(hidden)]
+    pub fn pipeline_name(&self, pipeline: &wgpu::ComputePipeline) -> &'static str {
+        self.pipelines
+            .borrow()
+            .iter()
+            .find(|(_, p)| *p == pipeline)
+            .map_or("", |(name, _)| *name)
+    }
+
     /// The bindings (group 0) entry point `name` uses in the hardware-ray
     /// module, or in its variant lit by the cache (`vc`): from naga's
     /// analysis of the source, so lists need not be kept by hand.

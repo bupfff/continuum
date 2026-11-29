@@ -37,7 +37,7 @@ use crate::{
 };
 
 /// Where a frame's time goes (see [`InstancedRenderer::frame_profiled`]).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FrameProfile {
     /// The cache's bake passes (table updates, texels, borders).
     pub bake: Duration,
@@ -58,6 +58,8 @@ pub struct FrameProfile {
     /// The bake's passes, in order, each submitted and waited for alone,
     /// with their labels (diagnostics; empty labels past the last).
     pub bake_passes: [(&'static str, Duration); 8],
+    /// Every camera pass, in order, with its entry point (diagnostics).
+    pub camera_passes: Vec<(&'static str, Duration)>,
 }
 
 /// How a camera pass is dispatched (see `InstancedRenderer::camera_dispatch`).
@@ -556,6 +558,8 @@ pub struct InstancedRenderer {
     /// pass and a shading pass (and with the extra samples' list, the
     /// passes that make and shade it).
     passes: Vec<(wgpu::ComputePipeline, Vec<u32>)>,
+    /// The camera passes' entry points (diagnostics: profiles).
+    pass_names: Vec<&'static str>,
     /// How each camera pass is dispatched: a workgroup per 8×8 pixels; one
     /// thread (`vc_args_edges`); or from the dispatch arguments it wrote
     /// (`vc_shade_edges`, M10 gate 19).
@@ -2273,11 +2277,16 @@ impl InstancedRenderer {
             c.state.drop_lobe_light();
         }
         let colors = Self::colors_buffer(&device, width, height);
+        let pass_names = passes
+            .iter()
+            .map(|(p, _)| kernel.pipeline_name(p))
+            .collect();
         let mut renderer = InstancedRenderer {
             device: device.clone(),
             queue: kernel.queue.clone(),
             last_submission: None,
             passes,
+            pass_names,
             camera_dispatch,
             hw,
             display_bind: display_bind(
@@ -3740,6 +3749,10 @@ impl InstancedRenderer {
             if k < 12 {
                 profile.passes[k] = start.elapsed();
             }
+            profile.camera_passes.push((
+                self.pass_names.get(k).copied().unwrap_or(""),
+                start.elapsed(),
+            ));
             if k == 0 {
                 profile.visibility = start.elapsed();
                 profile.visibility_submit = submitted;

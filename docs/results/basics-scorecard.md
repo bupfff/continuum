@@ -498,3 +498,35 @@ Reading:
   the room behind it settles in 2–3 s.
 - **The worst moving frames:** p99 48.75 ms against a 13.43 ms median,
   the scorecard's largest ratio. Not yet traced.
+
+## After M29–M33 (2026-11-29)
+
+The full scorecard, eight rows, with this session's defaults:
+`request_split` on (M29 gate 2), the field's sun in front of the camera,
+the foliage row (E6), posing and skinning parallel across meshes. The
+opt-in options (`error_target`, `capped_rays`, `lag_rays`) are off.
+`experiments/room3d/out/scorecard_m33.out`, 7.3 min.
+
+| Scene | Warm-up: under 1% / settled | Settled frame | Motion frame (median, p99) | Stop vs settled | Settles again | Against Cycles |
+|---|---|---|---|---|---|---|
+| sponza | 1.26 s / 44.61 s | 22.84 ms | 31.91, 45.05 ms | 17.64% | 25.24 s | 20.73% |
+| field | 0.24 s / 26.81 s | 6.75 ms | 10.92, 17.36 ms | 9.93% | 9.50 s | 2.59% |
+| room | 0.09 s / 2.41 s | 5.24 ms | 9.76, 14.03 ms | 1.49% | 0.11 s | 5.79% |
+| movers | 0.09 s / 2.12 s | 5.22 ms | 20.27, 27.60 ms | 10.31% | 0.99 s | 5.53% |
+| helmet | 0.13 s / 1.23 s | 4.71 ms | 7.26, 9.15 ms | 0.01% | 0.25 s | 4.45% |
+| fox | 0.10 s / 2.08 s | 5.25 ms | 9.31, 11.10 ms | 5.48% | 2.03 s | 2.05% |
+| brainstem | 0.43 s / 5.06 s | 5.98 ms | 29.59, 79.32 ms | 10.98% | 6.30 s | 3.28% |
+| foliage | 0.10 s / 10.06 s | 5.18 ms | 7.70, 44.89 ms | 0.52% | 2.21 s | 4.68% |
+
+Time to accuracy from cold, against settled (0.25 / 1 / 4 / 16 s):
+- Sponza: 403.8% / 163.4% / 56.2% / 31.4%. With `request_split` it is
+  31% at 16 s, against 226% in E2.
+- The field: 31.8% / 31.8% / 12.0% / 9.4%.
+
+Where the time goes in a moving frame (profiled, passes named since
+2026-11-29):
+- **Sponza's camera passes, about 25 ms:**
+  - `hw_vc_shade` 8.05 ms and `hw_visibility` 4.00 ms;
+  - anti-aliasing about 13 ms: `hw_vc_aa_shade` 4.23, `hw_aa` 2.74,
+    `hw_aa_retrace` 2.55, `hw_aa_again` 1.71, the rest about 2.
+- **Its bake, about 6–16 ms:** cones 2–9 ms, bounce 2.6–4.4, sky 1.2–2.3.
