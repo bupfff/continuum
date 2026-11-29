@@ -2113,26 +2113,21 @@ estimates, and gates fail often, so treat them as ranges.
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-11-28, end of the twenty-first session, v0.3.2 + M30).**
+**Start here (updated 2026-11-29, end of the twenty-first session, v0.3.2 + M31).**
 History lives in git and `docs/results/`; the plan below.
 - **Now:** phase 1 (strengthen the basics) in `docs/REVIEW.md`'s order,
   measured by the basics scorecard (`cargo run --release -p room3d --bin
   scorecard`). From Cycles: Sponza 20.74%, the field 2.59%, the room
   5.79%, the movers 5.53%, the helmet 4.45%, Fox 2.05%, BrainStem 3.28%.
-  This session:
-  - M29 G2 passed with the bar the user accepted: `request_split` on by
-    default (Sponza's pixels all paged at 1.45 s from cold, not 30 s);
-  - E4 → M30, the error-first dial: built, opt-in, G1 not run (views
-    settle 1.8–5.4× sooner, but BrainStem's settled image shifts and
-    Sponza misses 2 s by far; `m30-development.md`).
-  - The scorecard's field had its sun behind the camera (lit by its sky
-    alone there, 1.24%); with the sun in front it is 2.59% from Cycles
-    and settles in 32.5 s, again after its walk in 13.4 s
-    (`basics-scorecard.md`, last section).
+  This session: M29 G2 passed (`request_split` on); M30, the error-first
+  dial, opt-in, G1 not run; the scorecard field's sun moved in front of
+  the camera (it was sky-lit there); M31 (a sun by rays) parked.
 - **Next:** (1) E5, deforming objects (attended): their catch-up's final
-  state depends on its schedule, and exact mode settles BrainStem 9% from
-  Cycles (`m30-development.md`, findings 3 and 8); (2) the field's
-  settling under its real sun (13.4 s after a 10 m walk); (3) E6, an
+  state depends on its schedule, exact mode settles BrainStem 9% from
+  Cycles (`m30-development.md`), and its 16.7 ms bar sits below today's
+  floor (posing 6.5 ms of CPU a moving frame, skinning 1.5, camera
+  passes about 9). (2) Each page's bounce and sky samples' cost, which
+  holds the field's settling (`m31-development.md`). (3) E6, an
   adversarial scorecard row.
 - **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
   changes alone and short first, read `gpuEvent-*.ips` after one. The
@@ -2930,6 +2925,7 @@ let frame = renderer.render(&camera); // frame.image, frame.certified_error
 | M28 the primitive audit (`docs/REVIEW.md` E3) | Where cones beat rays for direct light, at equal error | G1 cones against 16, 64 and 256 hardware rays a texel (`CacheOptions::direct_rays`), profiled cost per texel (2026-11-28: **cones** on E1's penumbra, 0.43% at 0.424 µs, rays 0.647 µs at that error; **neither** on the room, 1.58% against 64 rays' 1.42% at the same cost; the field **invalid**, Cycles' sun-only view 99% dark against ours lit; `docs/results/m28-gate1.md`) | 1 (1 spent) |
 | M29 Sponza from cold (E2) | Pixels' page requests no longer hidden by hits' | E2: Sponza 226% from settled at 16 s from cold. Diagnosed: requests deduplicated by one fingerprint per page, so a bounce or reflection ray's request hid the pixels' own, which waited as a hit's (one curtain, 12% of the frame, baked at frame 637; `docs/results/m29-development.md`). G1 `request_split` (**not run**: its rehearsal met cold start (Sponza under 1% without a page at 1.30 s against 25.85 s), settling and frames, but missed the quality bar on the movers, 5.07% → 5.53% against +0.2 points: pages the pixels see now hold the two explicit bounces they ask for, not one and the series' estimate). G2 the same, with the +0.5-point bar the user accepted (**passed**, 2026-11-28: Sponza under 1% without a page at 1.45 s against 30.09 s, settling within 1.19×, frames 0.92–1.03×, the movers 5.07% → 5.53% from Cycles, the rest within ±0.06 points; `docs/results/m29-gate2.md`) | 2 (1 spent) |
 | M30 the error-first dial (E4) | The caller sets an error from settled; the bake steers by it | Probes estimate the error from settled (final pages count nothing; others against light, sky and bounce at their point, with movers too); the dial raises frame target, budget cap, deferred re-bakes and deforming catch-ups while the bound exceeds ε. Development (`docs/results/m30-development.md`): views settle after motion 1.8–5.4× sooner (field 4.75 → 0.88 s, BrainStem 6.2 → 3.5 s, Sponza 31.7 → 14.0 s), the bound held in 54 of 55 rehearsal checks. Found: two A runs settle 1.71% apart on the movers; deforming objects' exact mode settles BrainStem 9% from Cycles (3.46% default). G1 **not run**: its rehearsal failed the same-result bar on BrainStem (+0.27 points against +0.25; shortened catch-ups) and Sponza misses 2% at 2 s by far (26%, its error rising first). `error_target` stays opt-in | 1 (0 spent) |
+| M31 small lights by rays (M28's sun row) | A sun's texels by rays, no cone | Development (`docs/results/m31-development.md`): E3's `direct_rays` settled the field 2.5× sooner but leaked on curved meshes (Sponza 57%); a sun's texels by the area pass's rays cut the cone pass 3.03 → 1.72 ms a frame, but settling did not follow (field 29.2 → 24.7 s, Sponza 40.2 → 41.4 s, within the runs' spread): the bake is held by the 11 ms frame cap and each page's bounce and sky samples. `direct_rays`' speed came from back-facing texels left dark. **Parked**, reverted, gate not run | 0 |
 
 ## 7. Benchmark protocol
 

@@ -100,6 +100,9 @@ pub struct Case {
     pub request_split: Option<bool>,
     /// `CacheOptions::error_target` instead of the default (M30 gate 1).
     pub error_target: Option<f32>,
+    /// `CacheOptions::direct_rays` instead of the default (with
+    /// `area_texels`).
+    pub direct_rays: Option<u32>,
     /// Bounce light (`RendererOptions::bounce`) instead of the default.
     pub bounce_light: Option<bool>,
     /// `CacheOptions::far_rays` instead of the default (M23 gate 1).
@@ -190,6 +193,10 @@ impl Case {
         }
         if let Some(e) = self.error_target {
             cache_options.error_target = e;
+        }
+        if let Some(n) = self.direct_rays {
+            cache_options.direct_rays = n;
+            cache_options.area_texels |= n > 0;
         }
         if let Some(l) = self.lobe {
             cache_options.lobe_light = l;
@@ -397,6 +404,7 @@ pub fn gltf_case(
         lobe: None,
         request_split: None,
         error_target: None,
+        direct_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Gltf {
@@ -458,6 +466,7 @@ pub fn field_case() -> Case {
         lobe: None,
         request_split: None,
         error_target: None,
+        direct_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Field {
@@ -531,6 +540,7 @@ pub fn room_case(with_movers: bool) -> Case {
         lobe: None,
         request_split: None,
         error_target: None,
+        direct_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Room,
