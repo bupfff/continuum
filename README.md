@@ -444,9 +444,14 @@ nothing). The work runs in three phases:
    where light comes from (Sponza 23.9% → 20.7%), and every Sponza pixel
    lit from its cache within 1.5 s of a cold start (30 s before). The
    renderer was also reviewed against its own claims
-   ([docs/REVIEW.md](docs/REVIEW.md)). An accuracy target that steers the
-   bake exists as an experiment (`CacheOptions::error_target`: views
-   settle 1.8–5.4× sooner after motion, not yet within its 2 s bar).
+   ([docs/REVIEW.md](docs/REVIEW.md)). Experiments not yet on by default,
+   each short of its own bar (results in `docs/results/m30`–`m34`):
+   - an accuracy target that steers the bake (`error_target`: views
+     settle 1.8–5.4× sooner after motion);
+   - deforming characters' shadows by rays while they move (`lag_rays`:
+     BrainStem's worst frames 0.39×);
+   - bounce hits lit by rays (`bounce_hit_rays`: a room with movers 5.5%
+     → 5.1% from Cycles, settling slower).
 2. **Compatibility:** the glTF features and effects still missing (a second
    texture coordinate set, the remaining material extensions, particles,
    decals, animated emission), checked by a compatibility scorecard.
