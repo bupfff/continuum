@@ -223,9 +223,9 @@ impl Case {
         if std::env::var_os("SC_NO_REST").is_some() {
             cache_options.bounce_rest = false;
         }
-        // Development: `SC_SPLIT=1` for `CacheOptions::request_split`.
-        if std::env::var_os("SC_SPLIT").is_some() {
-            cache_options.request_split = true;
+        // Development: `SC_NO_SPLIT=1` without `CacheOptions::request_split`.
+        if std::env::var_os("SC_NO_SPLIT").is_some() {
+            cache_options.request_split = false;
         }
         // Development: `SC_FLOOR_OVERRUN` for `CacheOptions::floor_overrun`.
         if let Some(o) = std::env::var("SC_FLOOR_OVERRUN")

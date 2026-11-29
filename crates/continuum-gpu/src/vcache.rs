@@ -304,7 +304,10 @@ pub struct CacheOptions {
     /// fingerprint per page, a hit's request in the same frame hid the
     /// pixels' own: the page then waited, as a hit's, behind every other
     /// hit's page, and its pixels showed their light unshadowed (Sponza: a
-    /// curtain over 12% of the frame for 20 s).
+    /// curtain over 12% of the frame for 20 s). On by default (M29 gate 2:
+    /// Sponza's pixels all have a page within 1.45 s from cold, against 30
+    /// s; a closed room with movers 0.46 points further from Cycles, its
+    /// pages holding the two explicit bounces their pixels ask for).
     pub request_split: bool,
     /// Diagnostics (E3, `docs/REVIEW.md` §8, the primitive audit): with
     /// `area_texels` and hardware rays, every texel's share of each static
@@ -541,7 +544,7 @@ impl Default for CacheOptions {
             lobe_light: true,
             dielectric_exact: true,
             direct_rays: 0,
-            request_split: false,
+            request_split: true,
             far_rays: false,
             last_rays: false,
             far_samples: false,

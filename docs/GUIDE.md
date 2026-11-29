@@ -157,13 +157,13 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
   reflect with their exact Fresnel (`dielectric_exact`). Both are on by
   default since M27 gate 2: Sponza 23.94% → 20.73% from Cycles. Scenes
   without metallic-roughness materials skip the lobes.
-- **Warm-up from cold.** A page wanted both by pixels and by bounce or
-  reflection rays can be asked for as the rays' alone, and wait behind
-  every page the rays want: in Sponza some curtains stay unshadowed for
-  20–30 s. `CacheOptions::request_split` (off by default; M29, awaiting a
-  decision) keeps the two apart: under 1% of Sponza's pixels lack a page
-  after 1.3 s, but a closed room with movers comes 0.46 points further
-  from Cycles (`docs/results/m29-development.md`).
+- **Warm-up from cold.** Pixels' requests for pages and bounce or
+  reflection rays' are kept apart (`CacheOptions::request_split`, on by
+  default since M29 gate 2): with one request per page, a ray's could hide
+  the pixels' own, and in Sponza some curtains stayed unshadowed for
+  20–30 s. Now under 1% of Sponza's pixels lack a page after 1.45 s; a
+  closed room with movers comes 0.46 points further from Cycles
+  (`docs/results/m29-gate2.md`).
 - **Emission.** `InstancedScene::geometry_emission` adds each geometry's
   emitted radiance in the cache's shading, directly and in reflections.
   With bounce light on (`CacheOptions::indirect`; `emission_bounce`, on by

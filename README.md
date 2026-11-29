@@ -399,11 +399,6 @@ App::new()
   million-boulder field under its sun and sky settles in about 10 s, Sponza
   in about 40–50 s. Under a sun alone (two bounces) the field still takes
   minutes. Not yet with moving lights.
-- **Sponza from cold** shows some surfaces unshadowed for 20–30 s: a bounce
-  or reflection ray's request for a page can hide the pixels' own. The fix
-  (`CacheOptions::request_split`, off) brings that to 1.3 s but moves a
-  closed room with movers 0.46 points further from Cycles, so it awaits a
-  decision ([M29](docs/results/m29-development.md)).
 - **Real assets still come further from Cycles than test scenes:** Sponza
   is 21% from Cycles (its rough reflections and bounce light), against
   1.2–6% for the scorecard's other scenes.
