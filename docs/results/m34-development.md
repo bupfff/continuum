@@ -23,8 +23,11 @@ Means ours / Cycles:
 | 2, hits lit by rays at every level (`bounce_hit_rays`), settles off | 2 | **10.75%** | 0.0131 |
 | 2, `bounce_hit_rays`, settles on | 2 | 12.67% | 0.0124 |
 
-- **A bounce hit read from its page brings about a fifth less light than
-  rays at the same hit**, for the sun and the sky alike. It is not the
+- **A bounce hit read from its page brings less light than rays at the
+  same hit**, for the sun and the sky alike: 7.5% of the image's mean
+  (0.0099 against 0.0107). Under the sun alone the view has no direct
+  light at all (bounce off: black, here and in Cycles), so there pages
+  lose 6% of the bounced sun. It is not the
   mip, not bilinear interpolation, not the sky baked later. The cause is
   not found.
 - **Every deeper bounce reads pages.** That is why two bounces added a
@@ -78,7 +81,7 @@ Not kept.
 
 ## Levers left
 
-1. The page path's missing fifth: found, it would give the gain at no
+1. The page path's missing light: found, it would give the gain at no
    cost. Not mip, interpolation or the sky's lag; next suspects are the
    texels' shares themselves at hits (cones from texel centres against
    rays at the hit point) and their normals.

@@ -2113,30 +2113,25 @@ estimates, and gates fail often, so treat them as ranges.
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-11-29, end of the twenty-first session, v0.3.2 + M31).**
+**Start here (updated 2026-11-29, end of the twenty-first session, v0.3.2 + M34).**
 History lives in git and `docs/results/`; the plan below.
-- **Now:** phase 1 (strengthen the basics) in `docs/REVIEW.md`'s order,
-  measured by the basics scorecard (`cargo run --release -p room3d --bin
-  scorecard`). From Cycles: Sponza 20.74%, the field 2.59%, the room
-  5.79%, the movers 5.53%, the helmet 4.45%, Fox 2.05%, BrainStem 3.28%.
-  This session: M29 G2 passed (`request_split` on); M30, the error-first
-  dial, opt-in, G1 not run; the scorecard field's sun moved in front of
-  the camera (it was sky-lit there); M31 (a sun by rays) parked; E6's
-  foliage row added to the scorecard (eight rows now); M32 (capped cones
-  to rays): the foliage settles 2× sooner, opt-in, G1 not run (its p99
-  bar).
-  - E5 → M33, deforming objects' shadows by rays: opt-in
-    (`lag_rays`), G1 not run (BrainStem's moving median 0.82–0.85×
-    against 0.75×; its p99 0.39×, its stop error 12% → 4%).
-  - M34: a bounce hit read from its page brings a fifth less light than
-    rays; `bounce_hit_rays` (opt-in) fixes the energy, G1 not run (its
-    cost: the movers settle 1.42× slower).
-- **Next:** (1) The page path's missing fifth at bounce hits
-  (`m34-development.md`): found, the gain comes free; then Sponza at two
-  bounces. (2) Each page's bounce and
-  sky samples' cost: what holds the field's settling and BrainStem's
-  moving frames under `lag_rays` (`m31-`, `m33-development.md`). (3)
-  Sponza's anti-aliasing (about 13 ms of its 25 ms of camera passes).
+- **Now:** phase 1 (strengthen the basics), measured by the scorecard
+  (`cargo run --release -p room3d --bin scorecard`, eight rows). From
+  Cycles: Sponza 20.73%, the field 2.59%, the room 5.79%, the movers
+  5.53%, the helmet 4.45%, Fox 2.05%, BrainStem 3.28%, the foliage 4.68%.
+  This session:
+  - M29 passed: `request_split` on;
+  - the scorecard field's sun moved in front of the camera;
+  - E6's foliage row added;
+  - posing and skinning made parallel;
+  - opt-in, gates not run: `error_target` (M30), `capped_rays` (M32),
+    `lag_rays` (M33, E5), `bounce_hit_rays` (M34); M31 parked. Each
+    result file says why.
+- **Next:** (1) the light bounce hits lose when read from pages (6–8% of
+  clay Sponza; `m34-development.md`), then Sponza at two bounces; (2)
+  each page's bounce and sky samples' cost (the field's settling,
+  BrainStem under `lag_rays`); (3) Sponza's anti-aliasing (13 of its 25
+  ms of camera passes).
 - **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
   changes alone and short first, read `gpuEvent-*.ips` after one. The
   user runs `dist/Continuum Viewer.app`: rebuild it after viewer changes
