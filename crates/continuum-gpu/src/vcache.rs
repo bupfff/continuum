@@ -287,13 +287,17 @@ pub struct CacheOptions {
     /// bounce light, takes the lobe's mean instead (its mean direction from
     /// a table). At grazing angles a rough lobe leans toward the mirror
     /// direction: Sponza's drape saw half the light along it that Cycles'
-    /// did, its floor twice. Needs bounce light.
+    /// did, its floor twice. Needs bounce light. On by default (M27 gate 2:
+    /// Sponza 23.94% → 20.73% from Cycles, the rest unchanged; frames
+    /// 0.980–1.034×); off in scenes without metallic-roughness materials,
+    /// where it would change nothing shown but cost every bounce ray.
     pub lobe_light: bool,
     /// A dielectric's specular albedo with its exact Fresnel (index 1.5)
     /// instead of the split sum's Schlick estimate, which is 10–27% low
     /// between 45° and 65° (M27; Cycles' Principled BSDF is exact: Sponza's
     /// surfaces reflected 10–20% less than Cycles' glossy colour). The
-    /// diffuse part loses what the specular layer gains.
+    /// diffuse part loses what the specular layer gains. On by default (M27
+    /// gate 2, with `lobe_light`).
     pub dielectric_exact: bool,
     /// Far bounce hits lit by rays (M23 gate 1): with one bounce, a hit whose
     /// footprint asks for its chart's top mip (a distant boulder) reads no
@@ -520,8 +524,8 @@ impl Default for CacheOptions {
             area_mips: 10,
             area_flat: true,
             area_spread: true,
-            lobe_light: false,
-            dielectric_exact: false,
+            lobe_light: true,
+            dielectric_exact: true,
             far_rays: false,
             last_rays: false,
             far_samples: false,
@@ -2749,6 +2753,12 @@ impl VirtualCache {
     /// that does it exists).
     pub(crate) fn set_area_rays(&mut self) {
         self.area_rays = true;
+    }
+
+    /// No rough-reflection lobes (M27): the scene has no metallic-roughness
+    /// material for them to change.
+    pub(crate) fn drop_lobe_light(&mut self) {
+        self.options.lobe_light = false;
     }
 
     /// The shader's `vc.extra.y`: bounces (bits 0–7), then bounce light's

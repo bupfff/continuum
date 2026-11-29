@@ -2063,6 +2063,13 @@ impl InstancedRenderer {
         {
             c.state.set_bounce_rays();
         }
+        // Rough reflections' lobes (M27) change only metallic-roughness
+        // materials, and cost every bounce ray: none without them.
+        if let Some(c) = &mut cache
+            && scene.geometry_materials.iter().all(|m| m.is_none())
+        {
+            c.state.drop_lobe_light();
+        }
         let colors = Self::colors_buffer(&device, width, height);
         let mut renderer = InstancedRenderer {
             device: device.clone(),
