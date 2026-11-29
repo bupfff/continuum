@@ -53,6 +53,7 @@ fn main() -> std::io::Result<()> {
             "direct_rays" => case.direct_rays = Some(v),
             "capped_rays" => case.capped_rays = Some(v != 0),
             "lag_rays" => case.lag_rays = Some(v != 0),
+            "bounce_hit_rays" => case.bounce_hit_rays = Some(v != 0),
             _ => case.bounce_rays = Some(v),
         }
         case

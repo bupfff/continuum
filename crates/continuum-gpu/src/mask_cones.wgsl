@@ -5448,7 +5448,20 @@ fn ind_energy(a: array<vec3<f32>, 5>, b: array<vec3<f32>, 5>) -> f32 {
     return e;
 }
 
+// `CacheOptions::bounce_hit_rays` (extra.x bit 18; M34): a bounce hit's
+// direct light and sky by rays at every level (`far_gather`), its page read
+// for the deeper bounces alone (`bounce_gather` with `rays`).
+fn bounce_hit_rays() -> bool {
+    return (vc.extra.x & 0x40000u) != 0u;
+}
+
+// With `rays` (M34): the hit's emission, direct light and sky came by rays;
+// only its page's own bounce samples (the deeper bounces) are added.
 fn bounce_gather(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<function, array<vec3<f32>, 5>>, bounces: u32) -> f32 {
+    return bounce_gather_rays(apex, dir, hit, w, sum, bounces, false);
+}
+
+fn bounce_gather_rays(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<function, array<vec3<f32>, 5>>, bounces: u32, rays: bool) -> f32 {
     if (hit.mesh == NONE) { return 0.0; }
     let lights_n = min(arrayLength(&lights), IND_SKY);
     let sky_ch = vc.sky.z;
@@ -5460,7 +5473,7 @@ fn bounce_gather(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<fun
     let before = *sum;
     // The hit's own emission (M10 gate 11): radiance over the bin's
     // projected solid angle; no page needed.
-    if ((vc.extra.x & 1u) == 1u) {
+    if ((vc.extra.x & 1u) == 1u && !rays) {
         (*sum)[IND_GLOW] += bounce_emission_at(hit.mesh, hit.tri, p, hit.distance * IND_BIN_ANGLE) * w;
     }
     // The page at the hit, at the mip of the bin's footprint or the finest
@@ -5514,20 +5527,22 @@ fn bounce_gather(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<fun
     let hn = shading_normal(hit.mesh, hit.tri, p, -dir);
     let hp = p + hit.normal * surface_offset(length(p));
     let reflect = bounce_albedo(hit.mesh, hit.tri, p, footprint) * (w / 3.14159265);
-    ind_albedo += dot(reflect, vec3<f32>(0.2126, 0.7152, 0.0722));
-    for (var l = 0u; l < lights_n; l++) {
-        var direct = vc_bilinear(slot, r, l);
-        if (vc.sky.w == 1u && direct > 0.0) { direct *= unshadowed_rect(hp, hn, lights[l]); }
-        (*sum)[l] += reflect * direct;
+    if (!rays) {
+        ind_albedo += dot(reflect, vec3<f32>(0.2126, 0.7152, 0.0722));
+        for (var l = 0u; l < lights_n; l++) {
+            var direct = vc_bilinear(slot, r, l);
+            if (vc.sky.w == 1u && direct > 0.0) { direct *= unshadowed_rect(hp, hn, lights[l]); }
+            (*sum)[l] += reflect * direct;
+        }
+        // Lights past the third (M10 gate 21): at their radiance, in the
+        // emission channel (absolute radiance).
+        for (var l = lights_n; l < arrayLength(&lights); l++) {
+            var direct = vc_bilinear(slot, r, l);
+            if (vc.sky.w == 1u && direct > 0.0) { direct *= unshadowed_rect(hp, hn, lights[l]); }
+            (*sum)[IND_GLOW] += reflect * direct * lights[l].radiance.xyz;
+        }
+        (*sum)[IND_SKY] += reflect * vc_bilinear(slot, r, sky_ch);
     }
-    // Lights past the third (M10 gate 21): at their radiance, in the
-    // emission channel (absolute radiance).
-    for (var l = lights_n; l < arrayLength(&lights); l++) {
-        var direct = vc_bilinear(slot, r, l);
-        if (vc.sky.w == 1u && direct > 0.0) { direct *= unshadowed_rect(hp, hn, lights[l]); }
-        (*sum)[IND_GLOW] += reflect * direct * lights[l].radiance.xyz;
-    }
-    (*sum)[IND_SKY] += reflect * vc_bilinear(slot, r, sky_ch);
     if (bounces > 1u) {
         let direct_only = *sum;
         let held = bounce_more(slot, r, reflect, sum);

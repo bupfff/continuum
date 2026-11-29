@@ -110,6 +110,8 @@ pub struct Case {
     pub capped_rays: Option<bool>,
     /// `CacheOptions::lag_rays` instead of the default (M33 gate 1).
     pub lag_rays: Option<bool>,
+    /// `CacheOptions::bounce_hit_rays` instead of the default (M34 gate 1).
+    pub bounce_hit_rays: Option<bool>,
     /// Bounce light (`RendererOptions::bounce`) instead of the default.
     pub bounce_light: Option<bool>,
     /// `CacheOptions::far_rays` instead of the default (M23 gate 1).
@@ -207,6 +209,9 @@ impl Case {
         if let Some(l) = self.lag_rays {
             cache_options.lag_rays = l;
         }
+        if let Some(b) = self.bounce_hit_rays {
+            cache_options.bounce_hit_rays = b;
+        }
         if let Some(n) = self.direct_rays {
             cache_options.direct_rays = n;
             cache_options.area_texels |= n > 0;
@@ -243,6 +248,29 @@ impl Case {
             .and_then(|v| v.parse().ok())
         {
             cache_options.bounce_tail = t;
+        }
+        // Development: `SC_BOUNCE_HIT_RAYS=1` with `CacheOptions::bounce_hit_rays`.
+        if std::env::var_os("SC_BOUNCE_HIT_RAYS").is_some() {
+            cache_options.bounce_hit_rays = true;
+        }
+        // Development: `SC_NO_SKY_LATER=1` without `CacheOptions::sky_later`.
+        if std::env::var_os("SC_NO_SKY_LATER").is_some() {
+            cache_options.sky_later = false;
+        }
+        // Development: `SC_NO_HIT_RAYS=1` without `CacheOptions::hit_rays`.
+        if std::env::var_os("SC_NO_HIT_RAYS").is_some() {
+            cache_options.hit_rays = false;
+        }
+        // Development: `SC_NO_SETTLES=1` without `CacheOptions::bounce_settles`;
+        // `SC_COARSER=<n>` for `CacheOptions::bounce_coarser`.
+        if std::env::var_os("SC_NO_SETTLES").is_some() {
+            cache_options.bounce_settles = false;
+        }
+        if let Some(n) = std::env::var("SC_COARSER")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            cache_options.bounce_coarser = n;
         }
         // Development: `SC_NO_REST=1` without `CacheOptions::bounce_rest`.
         if std::env::var_os("SC_NO_REST").is_some() {
@@ -430,7 +458,8 @@ pub fn gltf_case(
         scene,
         origin,
         lights,
-        sky: Some(viewer_sky()),
+        // Development: `SC_NO_SKY=1` without the sky, here and in Cycles.
+        sky: (std::env::var_os("SC_NO_SKY").is_none()).then(viewer_sky),
         camera,
         motion,
         animation,
@@ -450,6 +479,7 @@ pub fn gltf_case(
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
+        bounce_hit_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Gltf {
@@ -514,6 +544,7 @@ pub fn field_case() -> Case {
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
+        bounce_hit_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Field {
@@ -573,6 +604,7 @@ pub fn foliage_case() -> Case {
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
+        bounce_hit_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Instanced {
@@ -637,6 +669,7 @@ pub fn room_case(with_movers: bool) -> Case {
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
+        bounce_hit_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Room,
@@ -1144,8 +1177,13 @@ pub fn reference(case: &Case, out: &Path) -> std::io::Result<Vec<[f32; 3]>> {
                 })
                 .collect();
             let sky = case.sky.unwrap_or(Vec3::ZERO);
+            // Development: `SC_CYCLES_BOUNCES=<n>` for Cycles' bounces (4).
+            let bounces: u32 = std::env::var("SC_CYCLES_BOUNCES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(4);
             let mut job = format!(
-                "\"gltf\": {:?}, \"origin\": [{}, {}, {}], \"camera\": {{\"eye\": {}, \"target\": {}, \"fov\": {}}}, \"size\": [{QW}, {QH}], \"samples\": {samples}, \"bounces\": 4, \"environment\": null, \"sky\": {}, \"suns\": [{}]",
+                "\"gltf\": {:?}, \"origin\": [{}, {}, {}], \"camera\": {{\"eye\": {}, \"target\": {}, \"fov\": {}}}, \"size\": [{QW}, {QH}], \"samples\": {samples}, \"bounces\": {bounces}, \"environment\": null, \"sky\": {}, \"suns\": [{}]",
                 path.canonicalize()?.to_string_lossy(),
                 case.origin.x,
                 case.origin.y,

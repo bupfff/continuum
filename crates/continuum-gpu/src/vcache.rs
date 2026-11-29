@@ -318,6 +318,14 @@ pub struct CacheOptions {
     /// s; a closed room with movers 0.46 points further from Cycles, its
     /// pages holding the two explicit bounces their pixels ask for).
     pub request_split: bool,
+    /// Bounce hits lit by rays at every level (M34): a bounce sample's hit
+    /// takes its direct light and sky from rays at its own point (as
+    /// one-bounce samples' hits do, `hit_rays`), and only its deeper
+    /// bounces from its page's samples. Read from pages, a hit's direct
+    /// light and sky came out about a fifth low (clay Sponza, one bounce:
+    /// 0.0099 against 0.0107 by rays and Cycles' 0.0109). With hardware
+    /// rays.
+    pub bounce_hit_rays: bool,
     /// Deforming objects' shadows by rays (M33): while a deforming object
     /// takes new poses, its shadows are not re-baked (its catch-up waits
     /// until it stops, and covers every box it swept); a pixel in the
@@ -612,6 +620,7 @@ impl Default for CacheOptions {
             dielectric_exact: true,
             direct_rays: 0,
             request_split: true,
+            bounce_hit_rays: false,
             lag_rays: false,
             capped_rays: false,
             far_rays: false,
@@ -2610,6 +2619,7 @@ impl VirtualCache {
                     | (self.options.direct_rays / 16).min(255) << 8
                     | (self.options.request_split as u32) << 16
                     | (self.options.capped_rays as u32) << 17
+                    | (self.options.bounce_hit_rays as u32) << 18
                     // Deferred pages re-baked a frame, times this while
                     // the error-first dial pushes (M30).
                     | (if self.dial >= 0.5 { DIAL_BUDGET } else { 1 }) << 24,
