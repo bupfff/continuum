@@ -411,3 +411,33 @@ settles now** (Sponza and the field did not within 60 s).
 Still to do from these rows: Sponza's 25% (item c), BrainStem's moving
 frames (34 ms, p99 94 ms) and its stop against settled (14%), the movers'
 21 ms moving frames.
+
+## After E1, M26 and M27 (2026-11-28)
+
+Defaults with `area_spread` (M26 G1), `lobe_light` and `dielectric_exact`
+(M27 G2). Full scorecard, 4.1 minutes
+(`experiments/room3d/out/scorecard_e2.out`), with the new time-to-accuracy
+table (`docs/results/e2-time-to-accuracy.md`).
+
+| Scene | Load before | Warm-up: under 1% / settled | Settled frame (median, p90) | Motion frame (median, p99) | Without page in motion (mean, worst) | Stop vs settled | Settles again | GPU memory |
+|---|---|---|---|---|---|---|---|---|
+| sponza | 0.0 min | 32.35 s (950) / 50.01 s (1407) | 22.85, 23.00 ms | 33.92, 46.24 ms | 0.00%, 0.01% | 17.61% | not within the cap | 1352 MB |
+| field | 1.6 min | 0.19 s (19) / 17.88 s (1704) | 6.61, 6.71 ms | 10.96, 16.85 ms | 0.03%, 0.08% | 4.49% | 4.73 s (471) | 1055 MB |
+| room | 2.0 min | 0.09 s (5) / 2.42 s (220) | 5.21, 5.26 ms | 9.66, 14.38 ms | 0.00%, 0.00% | 5.69% | 0.11 s (17) | 673 MB |
+| movers | 2.1 min | 0.09 s (5) / 2.38 s (219) | 5.20, 5.25 ms | 20.19, 25.63 ms | 0.06%, 0.67% | 9.93% | 0.92 s (93) | 694 MB |
+| helmet | 2.2 min | 0.11 s (8) / 1.26 s (136) | 4.70, 4.73 ms | 7.22, 9.02 ms | 0.00%, 0.00% | 0.00% | 0.20 s (40) | 675 MB |
+| fox | 2.3 min | 0.08 s (5) / 2.04 s (235) | 5.25, 5.29 ms | 9.35, 11.24 ms | 0.00%, 0.00% | 6.18% | 2.02 s (216) | 720 MB |
+| brainstem | 2.4 min | 0.38 s (31) / 5.58 s (539) | 5.93, 5.97 ms | 36.67, 82.40 ms | 0.06%, 0.45% | 13.71% | 7.53 s (532) | 747 MB |
+
+| Scene | Clamped relative RMSE | Pixels off > 10% | Settled at | Mean: ours, Cycles |
+|---|---|---|---|---|
+| sponza | 20.72% | 50.97% | frame 166 | 0.0014, 0.0015 |
+| field | 1.24% | 0.12% | frame 208 | 0.0300, 0.0301 |
+| room | 5.85% | 23.19% | frame 66 | 0.2638, 0.2624 |
+| movers | 5.07% | 9.91% | frame 58 | 0.3154, 0.3132 |
+| helmet | 4.45% | 1.76% | frame 61 | 0.2073, 0.2071 |
+| fox | 2.05% | 0.58% | frame 127 | 0.3323, 0.3355 |
+| brainstem | 3.28% | 1.70% | frame 116 | 0.3273, 0.3297 |
+
+Sponza 23.90% → 20.72% from Cycles, the rest as before. Sponza's warm-up
+(50.01 s here) moves 41–50 s between runs (`e2-time-to-accuracy.md`).
