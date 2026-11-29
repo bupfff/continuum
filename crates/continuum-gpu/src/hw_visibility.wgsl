@@ -1643,7 +1643,10 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
     let w = wg.x + wg.y * 65535u;
     let entry = select(0u, atomicLoad(&wide_list[min(w, max(count, 1u) - 1u) + 1u]), w < count);
     let listed = w < count && (entry & AREA_TAG) != 0u;
-    let j = select(0u, entry & ~AREA_TAG, listed);
+    // A texel whose cone stopped at its cap (M32): always averaged, never
+    // mixed with the cone.
+    let capped = listed && (entry & CAPPED_TAG) != 0u;
+    let j = select(0u, entry & ~(AREA_TAG | CAPPED_TAG), listed);
     let job = bake_jobs[j];
     let k = job.y & 0xffu;
     let l = min(job.y >> 8u, arrayLength(&lights) - 1u);
@@ -1659,7 +1662,7 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
         if (p.ok && surface_inside && dot(p.normal, centre.normal) < 0.866) { atomicStore(&area_curves, 1u); }
     }
     workgroupBarrier();
-    let curved = atomicLoad(&area_curves) == 1u || area_flat() || direct_rays() > 0u;
+    let curved = atomicLoad(&area_curves) == 1u || area_flat() || direct_rays() > 0u || capped;
     // x: the rays' visible weight, y: their whole weight, z: points on the
     // surface (each lane a quarter of its point), w: the points' unshadowed
     // light (a quarter each lane). Without `area_spread` a ray weighs a
@@ -1749,7 +1752,7 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
         // precise at the texel's centre, and the rays take over only where
         // the texel's area really differs from its centre (shadow detail
         // within it, a coarse cone dark over a boulder field).
-        if (spread && n_rays == 0u && atomicLoad(&area_curves) == 0u) {
+        if (spread && n_rays == 0u && atomicLoad(&area_curves) == 0u && !capped) {
             let cone = pool[at];
             let scale = select(max(unshadowed, 1e-9), 1.0, shares);
             value = mix(cone, value, smoothstep(0.04, 0.08, abs(value - cone) / scale));

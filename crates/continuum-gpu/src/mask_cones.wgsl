@@ -1057,6 +1057,13 @@ override WIDE_CONE_CAP: u32 = 512u;
 // The walk's visits so far, and its cap (none but for light cones).
 var<private> cone_work: u32 = 0u;
 var<private> cone_cap: u32 = 0xffffffffu;
+// `CacheOptions::capped_rays` (M32): set by `vc_bake` where a capped
+// cone's texel can be handed to the area pass's rays, so its light cone
+// stops at `RAYS_CONE_CAP`; and whether the last light cone stopped at its
+// cap (a grazing sliver's aside, which counts as blocked).
+const RAYS_CONE_CAP: u32 = 512u;
+var<private> cap_for_rays: bool = false;
+var<private> cone_capped: bool = false;
 // Whether the last light cone built was clipped to WIDE_EXTENT, and whether
 // its window was wider than that in the light's plane (clipped, or a
 // grazing sliver).
@@ -1293,8 +1300,9 @@ fn cone_irradiance_rect(on: bool, i: u32, apex: vec3<f32>, normal: vec3<f32>, r:
     for (var b = 0u; b < BINS; b++) { cov[b] = 0.0; }
     var full = 0u;
     // Light cones' walks are capped (DESIGN §8, "Wide light cones").
-    cone_cap = select(LIGHT_CONE_CAP, WIDE_CONE_CAP, wide_window);
+    cone_cap = select(select(LIGHT_CONE_CAP, min(LIGHT_CONE_CAP, RAYS_CONE_CAP), cap_for_rays), WIDE_CONE_CAP, wide_window);
     if (stage != 2u) { scene_coverage_if(traced, lc.c, i, &cov, &full); }
+    cone_capped = traced && cone_work >= cone_cap && !(wide_window && !wide_clipped);
     // A grazing sliver's walk stopped at its cap meets that much geometry
     // on its way: its light counts as blocked (through a field of objects
     // it mostly is). A clipped cone's counts as open (near the light).
@@ -3356,6 +3364,14 @@ fn page_texel(page_index: u32, k: u32) -> PageTexel {
 const AREA_BIT: u32 = 0x4000u;
 // A listed texel's tag in `wide_list` (beside wide lights' texels).
 const AREA_TAG: u32 = 0x80000000u;
+// With it, a texel whose cone stopped at `RAYS_CONE_CAP` (M32): always
+// averaged by rays, never mixed with its cone.
+const CAPPED_TAG: u32 = 0x40000000u;
+
+// `CacheOptions::capped_rays` (extra.x bit 17; M32).
+fn capped_rays() -> bool {
+    return (vc.extra.x & 0x20000u) != 0u;
+}
 const AREA_POINTS: u32 = 16u;
 
 fn area_texel(t: PageTexel) -> bool {
@@ -3458,6 +3474,7 @@ fn vc_bake(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
     let t = page_texel(select(job.x, 0u, job.x == NONE), k);
     lit_missing = NONE;
     let s = vc_surface(t.m, t.c, t.n, t.texel);
+    let centre_inside = surface_inside;
     let on = listed && t.inside && s.ok;
     let open = unshadowed_rect(s.apex, s.normal, lights[l]);
     // A moving rect light bakes on its page's lattice (M9 gate 6), in the
@@ -3504,7 +3521,16 @@ fn vc_bake(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
     skip_triangle = select(vec2<u32>(NONE), vec2<u32>(t.m, s.tri), back);
     // E3's rays alone: no cone for a static light (its rays come after).
     let rays_only = direct_rays() > 0u && mj == NONE && !is_sphere(lights[l]);
+    // A cone that would walk past `RAYS_CONE_CAP` (M32, `capped_rays`):
+    // stopped there, its texel listed for the area pass's rays below. Only
+    // where those rays will give the texel its share: the light above its
+    // horizon (not `back`: the cone's share past its own triangle, which
+    // the area pass does not take) and its centre on the surface.
+    cap_for_rays = capped_rays() && on && open > 0.0 && centre_inside && mj == NONE && !is_sphere(lights[l]) && (vc.extra.y & AREA_BIT) != 0u && !rays_only;
     let value = hit_irradiance_rect(on && (!on_lattice || overflow) && !rays_only, 0u, s.apex, select(s.normal, toward, back), lights[l]);
+    let capped = cap_for_rays && cone_capped;
+    cap_for_rays = false;
+    cone_capped = false;
     skip_triangle = vec2<u32>(NONE);
     // A window too wide for the cone (clipped, or a grazing sliver; DESIGN
     // §8 "Wide light cones"): listed for rays to the light (M5 gate 15),
@@ -3546,9 +3572,9 @@ fn vc_bake(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
     }
     // A coarse texel (M22 gate 9): listed for rays from points over its
     // area, which overwrite the cone's value (static lights).
-    if (listed && on && mj == NONE && (area_texel(t) || rays_only)) {
+    if (listed && on && mj == NONE && (area_texel(t) || rays_only || capped)) {
         let q = atomicAdd(&wide_list[0], 1u);
-        if (q + 1u < arrayLength(&wide_list)) { atomicStore(&wide_list[q + 1u], j | AREA_TAG); }
+        if (q + 1u < arrayLength(&wide_list)) { atomicStore(&wide_list[q + 1u], j | AREA_TAG | select(0u, CAPPED_TAG, capped)); }
     }
     // A texel that needed an absent lighting level (M14 gate 4): its page
     // shows as missing (`vc_fill` keeps this frame's mark; a mark from an

@@ -113,9 +113,11 @@ const INDIRECT_CHANNELS: u64 = 6;
 const INCOMPLETE_CAP: u32 = 1 << 14;
 /// Texels a frame's bake lists for rays to wide lights at most (M5 gate
 /// 15); more keep their cones' estimates.
-pub(crate) const WIDE_CAP: u32 = 1 << 15;
-/// Area texels' share of `WIDE_CAP` a frame (the rest for wide lights).
-const AREA_CAP: u32 = WIDE_CAP / 4 * 3;
+pub(crate) const WIDE_CAP: u32 = 1 << 16;
+/// Area texels a frame, as the plan counts them (the rest of `WIDE_CAP`
+/// for wide lights' texels and, M32, texels whose cones stopped at their
+/// cap).
+const AREA_CAP: u32 = 24_576;
 /// Pages whose bake met an absent lighting level (M14 gate 4), with that
 /// geometry's object, listed per frame at most (pairs after the incomplete
 /// list; the shader's `MISSING_CAP`).
@@ -316,6 +318,13 @@ pub struct CacheOptions {
     /// s; a closed room with movers 0.46 points further from Cycles, its
     /// pages holding the two explicit bounces their pixels ask for).
     pub request_split: bool,
+    /// Capped cones handed to rays (M32): with the area pass (hardware
+    /// rays, no movers), a static rect light's cone stops after 512 nodes
+    /// and triangles (4,096 otherwise), and a texel whose cone stopped
+    /// takes its share from the area pass's rays (16 points over it, 64 rays
+    /// spread over the light). Cones toward a large light through cut-out
+    /// leaves walked to their cap: E6's foliage, 15–17 ms of cones a frame.
+    pub capped_rays: bool,
     /// Diagnostics (E3, `docs/REVIEW.md` §8, the primitive audit): with
     /// `area_texels` and hardware rays, every texel's share of each static
     /// rect light from this many hardware rays from its centre (a multiple
@@ -587,6 +596,7 @@ impl Default for CacheOptions {
             dielectric_exact: true,
             direct_rays: 0,
             request_split: true,
+            capped_rays: false,
             far_rays: false,
             last_rays: false,
             far_samples: false,
@@ -2577,6 +2587,7 @@ impl VirtualCache {
                 (self.options.indirect && self.options.emission_bounce) as u32
                     | (self.options.direct_rays / 16).min(255) << 8
                     | (self.options.request_split as u32) << 16
+                    | (self.options.capped_rays as u32) << 17
                     // Deferred pages re-baked a frame, times this while
                     // the error-first dial pushes (M30).
                     | (if self.dial >= 0.5 { DIAL_BUDGET } else { 1 }) << 24,

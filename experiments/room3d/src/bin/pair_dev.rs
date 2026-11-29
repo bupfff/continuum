@@ -51,6 +51,7 @@ fn main() -> std::io::Result<()> {
             "bounces" => case.bounces = Some(v),
             "area" => case.area = Some(if v == 0 { (3, false) } else { (10, true) }),
             "direct_rays" => case.direct_rays = Some(v),
+            "capped_rays" => case.capped_rays = Some(v != 0),
             _ => case.bounce_rays = Some(v),
         }
         case
@@ -67,13 +68,15 @@ fn main() -> std::io::Result<()> {
             passes,
         );
         println!(
-            "{name}: settled frame {:.2} / {:.2} ms ({:.3}×), moving {:.2} / {:.2} ms ({:.3}×), settled at {} / {}",
+            "{name}: settled frame {:.2} / {:.2} ms ({:.3}×), moving {:.2} / {:.2} ms ({:.3}×; p99 {:.2} / {:.2} ms), settled at {} / {}",
             one.frame.0,
             two.frame.0,
             two.frame.0 / one.frame.0,
             one.motion.0,
             two.motion.0,
             two.motion.0 / one.motion.0,
+            one.motion.1,
+            two.motion.1,
             opt(one.settled),
             opt(two.settled)
         );

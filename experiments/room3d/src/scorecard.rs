@@ -106,6 +106,8 @@ pub struct Case {
     /// `CacheOptions::direct_rays` instead of the default (with
     /// `area_texels`).
     pub direct_rays: Option<u32>,
+    /// `CacheOptions::capped_rays` instead of the default (M32 gate 1).
+    pub capped_rays: Option<bool>,
     /// Bounce light (`RendererOptions::bounce`) instead of the default.
     pub bounce_light: Option<bool>,
     /// `CacheOptions::far_rays` instead of the default (M23 gate 1).
@@ -196,6 +198,9 @@ impl Case {
         }
         if let Some(e) = self.error_target {
             cache_options.error_target = e;
+        }
+        if let Some(c) = self.capped_rays {
+            cache_options.capped_rays = c;
         }
         if let Some(n) = self.direct_rays {
             cache_options.direct_rays = n;
@@ -408,6 +413,7 @@ pub fn gltf_case(
         request_split: None,
         error_target: None,
         direct_rays: None,
+        capped_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Gltf {
@@ -470,6 +476,7 @@ pub fn field_case() -> Case {
         request_split: None,
         error_target: None,
         direct_rays: None,
+        capped_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Field {
@@ -527,6 +534,7 @@ pub fn foliage_case() -> Case {
         request_split: None,
         error_target: None,
         direct_rays: None,
+        capped_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Instanced {
@@ -589,6 +597,7 @@ pub fn room_case(with_movers: bool) -> Case {
         request_split: None,
         error_target: None,
         direct_rays: None,
+        capped_rays: None,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Room,
@@ -844,12 +853,13 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
         // Development: `SC_TRACE=1` prints the cache's work every 20 moving
         // frames.
         if std::env::var_os("SC_TRACE").is_some()
-            && (k <= 6 || k % 20 == 0)
+            && (k <= 6 || k % 20 == 0 || times[k - 1] > 30.0)
             && let Some(s) = r.stats()
         {
             println!(
-                "  {} frame {k}: fallback {:.1}%, requests {}, baked {} pages, re-baked {} pages, candidates {}, invalidated {}, sky invalidated {}, sky listed {}, sky charged {}, sky re-baked {}, evicted {}, budget {}, missed {}, visible {}, deferred {}",
+                "  {} frame {k} ({:.2} ms): fallback {:.1}%, requests {}, baked {} pages, re-baked {} pages, candidates {}, invalidated {}, sky invalidated {}, sky listed {}, sky charged {}, sky re-baked {}, evicted {}, budget {}, missed {}, visible {}, deferred {}",
                 case.name,
+                times[k - 1],
                 100.0 * shares[k - 1],
                 s.requests,
                 s.pages_baked,
