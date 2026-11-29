@@ -1655,9 +1655,13 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
     // Only a texel that curves (`area_curved`): each lane tests its point
     // against the centre's normal.
     let centre = vc_surface(t.m, t.c, t.n, t.texel);
+    // A capped cone's texel at a fine mip (not one of its chart's averaging
+    // top mips): rays from its centre, as its cone (M32; `vc_bake` checked
+    // the centre is on the surface and faces the light).
+    let centre_only = capped && !area_texel(t);
     if (li == 0u) { atomicStore(&area_curves, 0u); }
     workgroupBarrier();
-    if (listed && t.inside && li < AREA_POINTS) {
+    if (listed && t.inside && li < AREA_POINTS && !centre_only) {
         let p = area_point(t, li);
         if (p.ok && surface_inside && dot(p.normal, centre.normal) < 0.866) { atomicStore(&area_curves, 1u); }
     }
@@ -1675,7 +1679,7 @@ fn hw_vc_bake_area(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
     // E3's rays alone (`direct_rays`): every ray from the texel's centre,
     // `n_rays` of them over the light (a lattice with distinct rows and
     // columns), each lane up to `n_rays / 64`.
-    let n_rays = direct_rays();
+    let n_rays = select(direct_rays(), 64u, centre_only);
     if (n_rays > 0u) {
         if (listed && t.inside && centre.ok) {
             acc.z = 1.0;

@@ -322,8 +322,12 @@ pub struct CacheOptions {
     /// rays, no movers), a static rect light's cone stops after 512 nodes
     /// and triangles (4,096 otherwise), and a texel whose cone stopped
     /// takes its share from the area pass's rays (16 points over it, 64 rays
-    /// spread over the light). Cones toward a large light through cut-out
+    /// spread over the light), where the light is above its horizon and its
+    /// centre on the surface. Cones toward a large light through cut-out
     /// leaves walked to their cap: E6's foliage, 15–17 ms of cones a frame.
+    /// Experimental (M32, `docs/results/m32-development.md`): the foliage
+    /// settles in half the time, quality within 0.2 points; off by default
+    /// (its gate's bar on the worst moving frames was not met).
     pub capped_rays: bool,
     /// Diagnostics (E3, `docs/REVIEW.md` §8, the primitive audit): with
     /// `area_texels` and hardware rays, every texel's share of each static

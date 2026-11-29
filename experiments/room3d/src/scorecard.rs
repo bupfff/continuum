@@ -251,6 +251,10 @@ impl Case {
         {
             cache_options.deforming_budget = b;
         }
+        // Development: `SC_CAPPED=1` with `CacheOptions::capped_rays`.
+        if std::env::var_os("SC_CAPPED").is_some() {
+            cache_options.capped_rays = true;
+        }
         // Development: `SC_NO_SPLIT=1` without `CacheOptions::request_split`.
         if std::env::var_os("SC_NO_SPLIT").is_some() {
             cache_options.request_split = false;
