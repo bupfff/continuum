@@ -542,10 +542,11 @@ For a window, see `apps/viewer`, which flies through a file with
     takes bounce light from world-space cells instead of the pages' samples
     (DESIGN §3.4b): every bounce, by rays at each cell's hits, each cell
     gathering at its centre and kept from carrying light past walls along
-    its surface. Against Cycles, clay Sponza 34% → 10.2%, the closed room
-    5.8% → 2.3%, the field 2.6% → 2.3%; views settle in half to nine tenths
-    the time. The field's moving frames take about 1.2× as long
-    (`docs/results/m35-gate2.md`). Lambertian bounce with rough-lobe
+    its surface. Against Cycles, clay Sponza 34% → 9.9%, textured Sponza
+    20.7% → 19.6%, the closed room 5.8% → 2.2%, the field 2.6% → 2.2%;
+    frames within 1.10× of the pages' in every scorecard scene, most views
+    settling sooner (`docs/results/m37-gate1.md`: missed by clay Sponza's
+    settling from cold, 1.29×). Lambertian bounce with rough-lobe
     corrections, static scenes, hardware rays; light colours fixed (with
     cells, `set_light_radiance` re-weights bounce light only at the cells'
     next gather). `cache_options.cell_walls` (M36, experimental) also keeps

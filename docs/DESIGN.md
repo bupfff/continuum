@@ -2263,19 +2263,21 @@ estimates, and gates fail often, so treat them as ranges.
 **Start here (updated 2026-11-30, the twenty-second session, v0.3.2 + M35–M36).**
 History lives in git and `docs/results/`; the plan below.
 - **Now:** bounce light from world-space cells (§3.4b; the user's choice
-  2026-11-29), opt-in. `bounce_cells` (M35 parked on the field's moving
-  frames, 1.22×; M36's centred points and openness folded in): against
-  Cycles clay Sponza 33.99% → 10.17%, the room 5.79% → 2.34%, the field
-  2.59% → 2.26%, settling 0.5–0.9×; rough-lobe ratios carried. The viewer
-  shows cells (`--cells`), the rock world streamed beyond memory (`--scene
-  rocks`) and a measured-error readout (`--error`); `docs/DEMO.md` and
-  `docs/demo/` hold the showcase's script, clips and comparisons.
-  `cell_walls` (the hit-cell clamp alone now): the leak scene to 7.5%, at
-  2.2× clay Sponza's settling.
-- **Next:** (1) M36: hit cells finer only where light changes fast, cheaper
-  first gathers (`m36-gate1.md`'s levers); (2) M35's field motion levers
-  (§3.4b: `sky_later` off with cells, 2^19 slots); (3) ask the user about
-  `bounce_cells` on by default.
+  2026-11-29), opt-in. M37 gate 1 (cells by default) passed bounce light
+  and frames in all nine scenes and missed by one settling time (clay
+  Sponza 1.29× from cold, one start): against Cycles Sponza 20.73% →
+  19.59%, the room 5.79% → 2.18%, the field 2.59% → 2.24%, clay Sponza
+  33.97% → 9.87%; frames within 1.10×, the foliage 0.80× moving. With
+  cells on: pages bake their sky with their light, capped cones hand over
+  to rays, gathers wait while the view moves, 2^19 slots. Fixed: compute
+  shading (`vc_shade`, scenes with movers) was over Metal's 29 buffers
+  since M35. The viewer shows cells (`--cells`), the rock world (`--scene
+  rocks`), a measured-error readout (`--error`); `docs/DEMO.md`,
+  `docs/demo/`.
+- **Next:** (1) M37 gate 2: clay Sponza's settling from cold (first
+  gathers paced like the pages); then cells on by default (ask the user);
+  (2) `cell_walls`' doorway cost (`m36-gate1.md`); (3) Sponza's
+  anti-aliasing (13 of its 25 ms of camera passes).
 - **Pitfalls:** cells' results vary run to run (a GPU race picks each
   cell's first asker): repeat runs. Store whole `vec4`s into storage
   (a component's store clobbers the others on Metal). The leak scene's

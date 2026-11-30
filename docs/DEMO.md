@@ -36,13 +36,13 @@ Before: plug the laptop in, close other apps, let it cool. The fanless Air slows
 ```
 
 - Loads in about 9 s. "every bounce (world-space cells)" in the panel switches cells off and on (a rebuild, about 9 s).
-- **Say:** bounce light from world-space cells in a GPU hash grid, every bounce gathered by hardware rays, settling to a converged image. Against Cycles, Sponza in plain white goes from 34% to 10.2% error (Cycles at four bounces); the closed room from 5.8% to 2.3%. Textured Sponza: the same error as before (20.7%) with its overall brightness now matching Cycles.
+- **Say:** bounce light from world-space cells in a GPU hash grid, every bounce gathered by hardware rays, settling to a converged image. Against Cycles, Sponza in plain white goes from 34% to 9.9% error (Cycles at four bounces); the closed room from 5.8% to 2.2%; textured Sponza from 20.7% to 19.6%, its overall brightness now matching Cycles.
 - **Be upfront:** the cells build on spatial-hash radiance caching (Binder et al. 2019; SHaRC) and irradiance caching's records, radii and gradients (Ward 1988, Ward and Heckbert 1992). What's ours is the paradigm around them: no rasterization anywhere, visibility through mask cones, a persistent view-dependent cache, streaming certified bit-exact, and the error bound.
-- Cells are experimental (off by default): the boulder field's moving frames run about 1.2× slower with them; static scenes, Lambertian bounce.
+- Cells are experimental (off by default): frames within 1.10× of the pages' in every scorecard scene (M37 gate 1), most views settling sooner; static scenes, Lambertian bounce with rough-lobe corrections.
 
 ## Side by side with Cycles
 
-`docs/demo/compare_clay_sponza.png` and `docs/demo/compare_room.png`: bounce light in pages | world-space cells | Cycles, from the same camera at one exposure, each labelled with its measured error (Sponza in clay 34.0% → 10.2%; the room 5.8% → 2.3%). Open them full screen during segment 3.
+`docs/demo/compare_clay_sponza.png` and `docs/demo/compare_room.png`: bounce light in pages | world-space cells | Cycles, from the same camera at one exposure, each labelled with its measured error (Sponza in clay 34.0% → 9.9%; the room 5.8% → 2.3%). Open them full screen during segment 3.
 
 ## If asked
 

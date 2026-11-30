@@ -184,11 +184,11 @@ the image.
 Experimental, every bounce from world-space cells (`CacheOptions::bounce_cells`;
 [DESIGN §3.4b](docs/DESIGN.md)): bounce light in pages (the default) | cells | Cycles,
 the same camera and exposure. Sponza in clay, where every bit of light in the galleries
-has bounced, goes from 34.0% to 10.2% from Cycles' four bounces; the closed room from
-5.8% to 2.3%.
+has bounced, goes from 34.0% to 9.9% from Cycles' four bounces; the closed room from
+5.8% to 2.3%; textured Sponza from 20.7% to 19.6%.
 
 <p align="center">
-  <img alt="Sponza in clay: bounce light in pages 34.0% from Cycles, world-space cells 10.2%, and Cycles" src="docs/demo/compare_clay_sponza.png" width="860">
+  <img alt="Sponza in clay: bounce light in pages 34.0% from Cycles, world-space cells 9.9%, and Cycles" src="docs/demo/compare_clay_sponza.png" width="860">
   <img alt="The closed room: bounce light in pages 5.8% from Cycles, world-space cells 2.3%, and Cycles" src="docs/demo/compare_room.png" width="860">
 </p>
 
@@ -372,9 +372,11 @@ App::new()
   (`CacheOptions::bounces`). Bounce rays' hits are lit by rays, so a view
   settles without waiting on the pages of everything its bounce rays
   reach. Experimental, every bounce from world-space cells in a GPU hash
-  grid (`bounce_cells`; static scenes): Sponza in clay 34% → 10% from
-  Cycles' four bounces, settling in 0.5–0.9× the time, at up to 1.2× the
-  frame in motion.
+  grid (`bounce_cells`; static scenes): Sponza in clay 34% → 9.9% from
+  Cycles' four bounces, textured Sponza 20.7% → 19.6%, the closed room
+  5.8% → 2.2%; frames within 1.10× in every scorecard scene, most views
+  settling sooner (M37 gate 1 missed by one settling time: clay Sponza
+  1.29× from cold).
 - **Moving objects**, exactly, in the same frame; glTF animations play
   through them.
 - **Animated characters:** glTF skins and morph targets, posed as Blender
