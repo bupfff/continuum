@@ -114,6 +114,8 @@ pub struct Case {
     pub bounce_hit_rays: Option<bool>,
     /// `CacheOptions::bounce_cells` instead of the default (M35 gate 1).
     pub bounce_cells: Option<bool>,
+    /// `CacheOptions::cell_walls` instead of the default (M36 gate 1).
+    pub cell_walls: Option<bool>,
     /// Every surface Lambertian with albedo 0.5, here and in Cycles
     /// (`clay`).
     pub clay: bool,
@@ -220,6 +222,9 @@ impl Case {
         if let Some(c) = self.bounce_cells {
             cache_options.bounce_cells = c;
         }
+        if let Some(w) = self.cell_walls {
+            cache_options.cell_walls = w;
+        }
         if let Some(n) = self.direct_rays {
             cache_options.direct_rays = n;
             cache_options.area_texels |= n > 0;
@@ -297,6 +302,10 @@ impl Case {
         // `SC_CELL_BUDGET`, `SC_CELL_SLOTS` for its settings.
         if std::env::var_os("SC_CELLS").is_some() {
             cache_options.bounce_cells = true;
+        }
+        // `SC_CELL_WALLS=1` with `CacheOptions::cell_walls`.
+        if std::env::var_os("SC_CELL_WALLS").is_some() {
+            cache_options.cell_walls = true;
         }
         let env_f32 = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
         if let Some(a) = env_f32("SC_CELL_ANGLE") {
@@ -528,6 +537,7 @@ pub fn gltf_case(
         lag_rays: None,
         bounce_hit_rays: None,
         bounce_cells: None,
+        cell_walls: None,
         clay: clay_env,
         bounce_light: None,
         far_rays: None,
@@ -595,6 +605,7 @@ pub fn field_case() -> Case {
         lag_rays: None,
         bounce_hit_rays: None,
         bounce_cells: None,
+        cell_walls: None,
         clay: false,
         bounce_light: None,
         far_rays: None,
@@ -657,6 +668,7 @@ pub fn foliage_case() -> Case {
         lag_rays: None,
         bounce_hit_rays: None,
         bounce_cells: None,
+        cell_walls: None,
         clay: false,
         bounce_light: None,
         far_rays: None,
@@ -674,6 +686,8 @@ pub fn foliage_case() -> Case {
 /// 1.4, a fiftieth), seen from inside the dim room toward the wall's foot
 /// and through the doorway. The two floors share a plane and a normal: a
 /// cell straddling the wall would carry the bright room's light across.
+/// Cycles at 32 bounces: the walls' albedo is 0.7, and at 8 the light past
+/// them (about 6%) is missing.
 pub fn leak_case() -> Case {
     let s = Showcase::new();
     let n = s.first_mover;
@@ -803,10 +817,15 @@ pub fn leak_case() -> Case {
         name: "leak",
         scene,
         origin: DVec3::ZERO,
-        lights: vec![
-            Light::white(s.light, s.radiance),
-            Light::white(dim, s.radiance / 50.0),
-        ],
+        // Development: `LEAK_LIGHTS=bright` or `dim` for one light alone.
+        lights: match std::env::var("LEAK_LIGHTS").as_deref() {
+            Ok("bright") => vec![Light::white(s.light, s.radiance)],
+            Ok("dim") => vec![Light::white(dim, s.radiance / 50.0)],
+            _ => vec![
+                Light::white(s.light, s.radiance),
+                Light::white(dim, s.radiance / 50.0),
+            ],
+        },
         sky: None,
         camera: Camera {
             eye: Vec3::new(1.2, 7.6, 1.5),
@@ -833,12 +852,13 @@ pub fn leak_case() -> Case {
         lag_rays: None,
         bounce_hit_rays: None,
         bounce_cells: None,
+        cell_walls: None,
         clay: false,
         bounce_light: None,
         far_rays: None,
         reference: Reference::Instanced {
             samples: 2048,
-            bounces: 8,
+            bounces: 32,
         },
     }
 }
@@ -900,6 +920,7 @@ pub fn room_case(with_movers: bool) -> Case {
         lag_rays: None,
         bounce_hit_rays: None,
         bounce_cells: None,
+        cell_walls: None,
         clay: false,
         bounce_light: None,
         far_rays: None,

@@ -362,6 +362,16 @@ pub struct CacheOptions {
     /// Slots in the cells' table (a power of two; 200 bytes each with the
     /// queue).
     pub cell_slots: u32,
+    /// Cells that keep light where it belongs (M36): each keeps how far its
+    /// gather saw along its surface in its bucket's four tangent directions
+    /// (the third quartile of its grazing rays' distances; walls, floors
+    /// and ceilings only), and a read leaves out a cell whose point lies
+    /// further from the reader that way (a thin wall's other side); a
+    /// first gather moves the cell's point to its centre where the surface
+    /// passes there; a hit's cell is at most one level coarser than the
+    /// gathering cell's (light through a doorway changes within a coarse
+    /// cell). Experimental (M36); off by default.
+    pub cell_walls: bool,
     /// Capped cones handed to rays (M32): with the area pass (hardware
     /// rays, no movers), a static rect light's cone stops after 512 nodes
     /// and triangles (4,096 otherwise), and a texel whose cone stopped
@@ -652,6 +662,7 @@ impl Default for CacheOptions {
             cell_bounces: 6,
             cell_budget: 4096,
             cell_slots: 1 << 18,
+            cell_walls: false,
             capped_rays: false,
             far_rays: false,
             last_rays: false,
@@ -885,7 +896,8 @@ struct VcParams {
     /// World-space bounce cells (M35): slots, queue length, `cell_angle`
     /// (bits), the base size (bits).
     cells: [u32; 4],
-    /// Target bounces, cells gathered a frame at most, 1 if on, 0.
+    /// Target bounces, cells gathered a frame at most, 1 if on, 1 with
+    /// `cell_walls`.
     cells2: [u32; 4],
 }
 
@@ -2809,7 +2821,7 @@ impl VirtualCache {
                 self.options.cell_bounces.clamp(1, 15),
                 self.cells_now,
                 self.options.bounce_cells as u32,
-                0,
+                self.options.cell_walls as u32,
             ],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));

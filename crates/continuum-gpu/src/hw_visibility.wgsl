@@ -2201,6 +2201,7 @@ fn hw_vc_cells_args() {
 }
 
 var<workgroup> cell_wg_slot: u32;
+var<workgroup> cell_wg_point: vec4<f32>;
 var<workgroup> cell_partial: array<vec3<f32>, 320>;
 var<workgroup> cell_lack: array<f32, 64>;
 var<workgroup> cell_gen: array<f32, 64>;
@@ -2209,18 +2210,31 @@ var<workgroup> cell_turn: array<vec3<f32>, 64>;
 var<workgroup> cell_near: array<f32, 64>;
 var<workgroup> cell_more: array<vec3<f32>, 64>;
 var<workgroup> cell_turn_more: array<vec3<f32>, 64>;
+// A first gather's grazing rays (up to 192 bins × 4): each one's distance
+// along its quadrant's axis (far for a miss) and its quadrant (4: not
+// grazing); each quadrant's rays, and the median distance found.
+var<workgroup> cell_graze_d: array<f32, 768>;
+var<workgroup> cell_graze_q: array<u32, 768>;
+var<workgroup> cell_graze_n: array<atomic<u32>, 4>;
+var<workgroup> cell_graze_med: array<atomic<u32>, 4>;
 
 // A hit's own bounce light from the cells there (at its own level, at
 // least the gathering cell's and its bin's footprint; coarser where none
 // there takes it), into `more` weighed by its albedo: the bounces the
 // cells hold, or -1 where none is there yet (the cell at its level is then
 // asked for). Re-gathering adds a bounce a round, as Jacobi iterations do.
-fn cell_hit_more(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, more: ptr<function, vec3<f32>>, level: u32) -> f32 {
+fn cell_hit_more(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, more: ptr<function, vec3<f32>>, level: u32, pixel_cell: bool) -> f32 {
     let p = apex + dir * hit.distance;
     let tv = 3u * hit.tri;
     let geometric = normal_to_world(hit.mesh, cross(tris[tv + 1u].xyz - tris[tv].xyz, tris[tv + 2u].xyz - tris[tv].xyz));
     if (dot(geometric, dir) > 0.0) { return 15.0; }
-    let at_level = max(max(cell_level(length(p - camera.eye.xyz)), level), cell_level_of(hit.distance * IND_BIN_ANGLE));
+    // With `cell_walls`, for a cell a pixel made (the first bounce of what
+    // is seen), the bin's footprint coarsens the cell at most a level past
+    // the gathering cell's: a doorway's light changes within a footprint,
+    // and one large cell's light misplaced it. (Deeper, the footprint's.)
+    var footprint = cell_level_of(hit.distance * IND_BIN_ANGLE);
+    if (vc.cells2.w != 0u) { footprint = min(footprint, level + 1u); }
+    let at_level = max(max(cell_level(length(p - camera.eye.xyz)), level), footprint);
     // The cells' shading records (one load round a cell): the hit's light
     // past its direct goes in as absolute radiance, with emission (static
     // lights in M35).
@@ -2245,10 +2259,10 @@ fn cell_hit_more(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, more: ptr<fu
         for (var v = 0u; v <= min(more, 3u); v++) {
             var slot = own;
             if (v > 0u) { slot = cell_find(cell_variant(key, v)); }
-            if (slot != NONE && cell_serves(slot, p, hit.normal, s)) { served = slot; }
+            if (slot != NONE && cell_serves(slot, vec3<i32>(floor(p / s)), p, hit.normal, s)) { served = slot; }
         }
         if (served == NONE) { why = select(10u, 11u, more >= 3u); }
-        else if (cell_data[served * CELL_WORDS + 1u].w < 1.0) { why = 9u; }
+        else if (cell_held(cell_data[served * CELL_WORDS + CELL_SHADE + 2u]) < 1.0) { why = 9u; }
         else { why = 12u; }
     }
     atomicAdd(&cell_keys[cell_header() + why], 1u);
@@ -2265,6 +2279,7 @@ fn cell_hit_more(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, more: ptr<fu
 @compute @workgroup_size(64)
 fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     lane = li;
+    cell_in_gather = true;
     let w = wg.x + wg.y * 65535u;
     let h = cell_header();
     if (li == 0u) {
@@ -2286,9 +2301,40 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     if (dot(nl.xyz, nl.xyz) < 0.25) { return; }
     let n = normalize(nl.xyz);
     let level = u32(pl.w);
+    let pixel_cell = fract(pl.w) < 0.25;
     let mesh = bitcast<u32>(info.x);
-    let apex = pl.xyz + n * surface_offset(length(pl.xyz));
     let first = bitcast<u32>(cell_data[at + 6u].w) == 0u;
+    // With `cell_walls`, a first gather moves the cell's point to its
+    // centre where the surface passes there: reads weigh cells as lying at
+    // their centres, and one asker's point anywhere in a large cell
+    // misplaced its light (doorways, corners). The centre on the asker's
+    // plane, dropped onto the surface below or above it (within a quarter
+    // cell, facing within 25°), if the way there from the asker is clear
+    // (a convex surface's chord is not: it keeps the asker's point).
+    let s_cell = cell_size(level);
+    if (li == 0u) {
+        var to_point = vec4<f32>(pl.xyz, 0.0);
+        if (first && vc.cells2.w != 0u) {
+            let centre = (floor(pl.xyz / s_cell) + vec3<f32>(0.5)) * s_cell;
+            let q = centre - n * dot(centre - pl.xyz, n);
+            let above = q + n * (0.25 * s_cell);
+            let down = hw_bounce_hit(above, -n, mesh);
+            if (down.mesh != NONE && down.distance <= 0.5 * s_cell && dot(down.normal, n) >= 0.9) {
+                let on = above - n * down.distance;
+                let lift = n * surface_offset(length(pl.xyz));
+                let to = on - pl.xyz;
+                let len = length(to);
+                if (len > 1e-4 && hw_segment_open(pl.xyz + lift, to / len, len)) {
+                    to_point = vec4<f32>(on, 1.0);
+                }
+            }
+        }
+        cell_wg_point = to_point;
+    }
+    let chosen = workgroupUniformLoad(&cell_wg_point);
+    let moved = chosen.w > 0.5;
+    let point = chosen.xyz;
+    let apex = point + n * surface_offset(length(point));
     var sum = array<vec3<f32>, 5>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     var more = vec3<f32>(0.0);
     var lack = 0.0;
@@ -2302,6 +2348,18 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     // The hits' inverse distances, for their harmonic mean (no hit: none).
     var near = 0.0;
     var turn_more = vec3<f32>(0.0);
+    // How far it sees along its surface in its bucket's tangent directions
+    // (+u, −u, +v, −v), first gather: the third quartile of its grazing
+    // rays' distances along each, a miss as far (a wall across the surface
+    // gives every such ray its distance; a column or a doorway, some).
+    if (li < 4u) {
+        atomicStore(&cell_graze_n[li], 0u);
+        atomicStore(&cell_graze_med[li], bitcast<u32>(CELL_SEEN_FAR));
+    }
+    workgroupBarrier();
+    let axis = cell_bucket(n) >> 1u;
+    let ua = (axis + 1u) % 3u;
+    let va = (axis + 2u) % 3u;
     let lum = vec3<f32>(0.2126, 0.7152, 0.0722);
     let rays = bounce_rays_a_bin();
     for (var b = li; b < IND_BINS; b += 64u) {
@@ -2309,6 +2367,25 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
         for (var q = 0u; q < rays; q++) {
             let dir = bounce_ray(n, b, q);
             let hit = hw_bounce_hit(apex, dir, mesh);
+            // Its quadrant, if grazing (within 45° of the surface).
+            if (first) {
+                var quad = 4u;
+                var along = CELL_SEEN_FAR;
+                if (abs(dir[axis]) < 0.7) {
+                    if (abs(dir[ua]) >= abs(dir[va])) {
+                        quad = select(1u, 0u, dir[ua] > 0.0);
+                    } else {
+                        quad = select(3u, 2u, dir[va] > 0.0);
+                    }
+                    atomicAdd(&cell_graze_n[quad], 1u);
+                    if (hit.mesh != NONE) {
+                        along = min(abs(select(dir[va], dir[ua], quad < 2u)) * hit.distance, CELL_SEEN_FAR);
+                    }
+                }
+                let gi = min(b * rays + q, 767u);
+                cell_graze_d[gi] = along;
+                cell_graze_q[gi] = quad;
+            }
             if (hit.mesh == NONE) { continue; }
             any = 1.0;
             let cos_t = max(dot(dir, n), 0.1);
@@ -2320,7 +2397,7 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
                 turn += (dot(cell_irradiance_of(sum), lum) - was) * across;
             }
             let was_more = dot(more, lum);
-            let held = cell_hit_more(apex, dir, hit, wb, &more, level);
+            let held = cell_hit_more(apex, dir, hit, wb, &more, level, pixel_cell);
             turn_more += (dot(more, lum) - was_more) * across;
             if (held < 0.0) {
                 lack += wb;
@@ -2339,12 +2416,32 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     cell_near[li] = near;
     cell_turn_more[li] = turn_more;
     workgroupBarrier();
+    // Each quadrant's third quartile: the least distance with at least
+    // three quarters of its rays at it or nearer (a wall across the surface
+    // blocks the whole quadrant; a boulder, a column, a doorway, part).
+    if (first) {
+        let total = min(IND_BINS * rays, 768u);
+        for (var i = li; i < total; i += 64u) {
+            let qi = cell_graze_q[i];
+            if (qi >= 4u) { continue; }
+            let di = cell_graze_d[i];
+            var nearer = 0u;
+            for (var j = 0u; j < total; j++) {
+                if (cell_graze_q[j] == qi && cell_graze_d[j] <= di) { nearer++; }
+            }
+            if (4u * nearer >= 3u * atomicLoad(&cell_graze_n[qi])) {
+                atomicMin(&cell_graze_med[qi], bitcast<u32>(di));
+            }
+        }
+    }
+    workgroupBarrier();
     for (var hh = 32u; hh > 0u; hh >>= 1u) {
         if (li < hh) {
             if (first) {
                 for (var c = 0u; c < 5u; c++) { cell_partial[li * 5u + c] += cell_partial[(li + hh) * 5u + c]; }
                 cell_turn[li] += cell_turn[li + hh];
                 cell_near[li] += cell_near[li + hh];
+
             }
             cell_more[li] += cell_more[li + hh];
             cell_turn_more[li] += cell_turn_more[li + hh];
@@ -2364,11 +2461,22 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
         var was = 0.0;
         var turn_direct: vec3<f32>;
         var reach: f32;
+        var sight: vec2<u32>;
         if (first) {
             for (var c = 0u; c < 5u; c++) { ch[c] = cell_partial[c]; }
             turn_direct = cell_turn[0];
             reach = f32(IND_BINS * rays) / max(cell_near[0], 1e-8);
+            // Only on surfaces facing within about 18° of their bucket's
+            // axis (walls, floors, ceilings): on a tilted or curved face the
+            // axes' "grazing" rays meet its own curve.
+            var open = vec4<f32>(CELL_SEEN_FAR);
+            if (abs(n[axis]) >= 0.95) {
+                for (var qq = 0u; qq < 4u; qq++) { open[qq] = bitcast<f32>(atomicLoad(&cell_graze_med[qq])); }
+            }
+            sight = vec2<u32>(pack2x16float(open.xy), pack2x16float(open.zw));
         } else {
+            let old = cell_data[at + CELL_SHADE + 2u];
+            sight = vec2<u32>(bitcast<u32>(old.z), bitcast<u32>(old.w));
             for (var c = 0u; c < 5u; c++) { ch[c] = cell_data[at + 2u + c].xyz; }
             turn_direct = vec3<f32>(cell_data[at + 2u].w, cell_data[at + 3u].w, cell_data[at + 4u].w);
             reach = cell_data[at + 5u].w;
@@ -2385,12 +2493,21 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
             cell_data[at + 2u + c] = vec4<f32>(ch[c], gw);
         }
         cell_data[at + 7u] = vec4<f32>(cell_more[0], 0.0);
+        if (moved) {
+            // The point at the centre now, and where it lies in the cell.
+            cell_data[at] = vec4<f32>(point, pl.w);
+            let axis_c = cell_bucket(n) >> 1u;
+            let gq = point / s_cell;
+            let off = vec2<f32>(fract(gq[(axis_c + 1u) % 3u]), fract(gq[(axis_c + 2u) % 3u]));
+            let cur = cell_data[at + CELL_INFO];
+            cell_data[at + CELL_INFO] = vec4<f32>(cur.xyz, bitcast<f32>(pack2x16float(off)));
+        }
         cell_data[at + 1u] = vec4<f32>(n, max(held, 1.0));
         // Shading's record: the light with the lights' radiances now (a
         // light's colour change needs a re-gather; static lights in M35).
         let e = cell_irradiance_of(ch) + cell_more[0];
         cell_data[at + CELL_SHADE + 1u] = vec4<f32>(e, reach);
-        cell_data[at + CELL_SHADE + 2u] = vec4<f32>(g, max(held, 1.0));
+        cell_data[at + CELL_SHADE + 2u] = vec4<f32>(bitcast<f32>(pack2x16float(g.xy)), bitcast<f32>(pack2x16float(vec2<f32>(g.z, max(held, 1.0)))), bitcast<f32>(sight.x), bitcast<f32>(sight.y));
         atomicAdd(&cell_keys[h + CELL_GATHERED], 1u);
         if (first) { atomicAdd(&cell_keys[h + CELL_FIRSTS], 1u); }
         if (cell_lack[0] > 0.0) { atomicAdd(&cell_keys[h + CELL_MISSED], 1u); }

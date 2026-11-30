@@ -37,6 +37,7 @@ fn main() -> std::io::Result<()> {
     let (a, b) = (value("PAIR_A", 1), value("PAIR_B", 2));
     let mut all = cases(&root.join("assets"));
     all.push(("field_sun", Box::new(field_sun_case) as Build));
+    all.push(("leak", Box::new(leak_case) as Build));
     // `clay_sponza`: Sponza in clay (`scorecard::clay`), not one of the
     // seven.
     let sponza_path = root.join("assets/khronos/Models/Sponza/glTF/Sponza.gltf");
@@ -56,7 +57,7 @@ fn main() -> std::io::Result<()> {
         .into_iter()
         .filter(|(n, _)| match &only {
             Some(o) => o.iter().any(|x| x == n),
-            None => *n != "field_sun" && *n != "clay_sponza",
+            None => !["field_sun", "clay_sponza", "leak"].contains(n),
         })
         .collect();
     let option = std::env::var("PAIR_OPTION").unwrap_or_else(|_| "bounce_rays".into());
@@ -72,6 +73,11 @@ fn main() -> std::io::Result<()> {
             "lag_rays" => case.lag_rays = Some(v != 0),
             "bounce_hit_rays" => case.bounce_hit_rays = Some(v != 0),
             "bounce_cells" => case.bounce_cells = Some(v != 0),
+            // Cells on both sides, `cell_walls` off (0) or on (1).
+            "cell_walls" => {
+                case.bounce_cells = Some(true);
+                case.cell_walls = Some(v != 0);
+            }
             // `bounce_hit_rays` with one bounce ray a bin (1), or neither (0).
             "hit_rays_one" => {
                 if v != 0 {
