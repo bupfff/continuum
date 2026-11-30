@@ -2215,11 +2215,10 @@ var<workgroup> cell_turn_more: array<vec3<f32>, 64>;
 var<workgroup> cell_lobe_l: array<vec4<f32>, 64>;
 var<workgroup> cell_lobe_w: array<vec4<f32>, 64>;
 var<workgroup> cell_lobe_c: array<vec2<f32>, 64>;
-// A first gather's grazing rays (up to 192 bins × 4): each one's distance
-// along its quadrant's axis (far for a miss) and its quadrant (4: not
-// grazing); each quadrant's rays, and the median distance found.
+// A first gather's grazing rays' distances along their quadrant's axis (far
+// for a miss), listed by quadrant (192 each at most); each quadrant's rays,
+// and the quartile distance found.
 var<workgroup> cell_graze_d: array<f32, 768>;
-var<workgroup> cell_graze_q: array<u32, 768>;
 var<workgroup> cell_graze_n: array<atomic<u32>, 4>;
 var<workgroup> cell_graze_med: array<atomic<u32>, 4>;
 
@@ -2377,23 +2376,15 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
             let dir = bounce_ray(n, b, q);
             let hit = hw_bounce_hit(apex, dir, mesh);
             // Its quadrant, if grazing (within 45° of the surface).
-            if (first) {
-                var quad = 4u;
+            if (first && abs(dir[axis]) < 0.7) {
+                var quad = select(3u, 2u, dir[va] > 0.0);
+                if (abs(dir[ua]) >= abs(dir[va])) { quad = select(1u, 0u, dir[ua] > 0.0); }
                 var along = CELL_SEEN_FAR;
-                if (abs(dir[axis]) < 0.7) {
-                    if (abs(dir[ua]) >= abs(dir[va])) {
-                        quad = select(1u, 0u, dir[ua] > 0.0);
-                    } else {
-                        quad = select(3u, 2u, dir[va] > 0.0);
-                    }
-                    atomicAdd(&cell_graze_n[quad], 1u);
-                    if (hit.mesh != NONE) {
-                        along = min(abs(select(dir[va], dir[ua], quad < 2u)) * hit.distance, CELL_SEEN_FAR);
-                    }
+                if (hit.mesh != NONE) {
+                    along = min(abs(select(dir[va], dir[ua], quad < 2u)) * hit.distance, CELL_SEEN_FAR);
                 }
-                let gi = min(b * rays + q, 767u);
-                cell_graze_d[gi] = along;
-                cell_graze_q[gi] = quad;
+                let k = atomicAdd(&cell_graze_n[quad], 1u);
+                if (k < 192u) { cell_graze_d[quad * 192u + k] = along; }
             }
             if (hit.mesh == NONE) {
                 // A miss sees the sky (the pages' direct light; in the
@@ -2452,16 +2443,18 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     // three quarters of its rays at it or nearer (a wall across the surface
     // blocks the whole quadrant; a boulder, a column, a doorway, part).
     if (first) {
-        let total = min(IND_BINS * rays, 768u);
-        for (var i = li; i < total; i += 64u) {
-            let qi = cell_graze_q[i];
-            if (qi >= 4u) { continue; }
+        // Within each quadrant's own list only.
+        for (var i = li; i < 768u; i += 64u) {
+            let qi = i / 192u;
+            let n = min(atomicLoad(&cell_graze_n[qi]), 192u);
+            let k = i - qi * 192u;
+            if (k >= n) { continue; }
             let di = cell_graze_d[i];
             var nearer = 0u;
-            for (var j = 0u; j < total; j++) {
-                if (cell_graze_q[j] == qi && cell_graze_d[j] <= di) { nearer++; }
+            for (var j = 0u; j < n; j++) {
+                if (cell_graze_d[qi * 192u + j] <= di) { nearer++; }
             }
-            if (4u * nearer >= 3u * atomicLoad(&cell_graze_n[qi])) {
+            if (4u * nearer >= 3u * n) {
                 atomicMin(&cell_graze_med[qi], bitcast<u32>(di));
             }
         }

@@ -661,7 +661,9 @@ impl Default for CacheOptions {
             cell_base: 0.0,
             cell_bounces: 6,
             cell_budget: 4096,
-            cell_slots: 1 << 18,
+            // 2^19: the field filled 42% of 2^18, and two lookups a read
+            // missed their home slot (M37 development).
+            cell_slots: 1 << 19,
             cell_walls: false,
             capped_rays: false,
             far_rays: false,
@@ -1619,6 +1621,11 @@ pub(crate) struct VirtualCache {
     cells_fresh: u32,
     /// The frame time the cells may fill to (0: no frame target).
     cells_target_ms: f32,
+    /// Pages bake their sky with their light (not `sky_later`): with
+    /// world-space cells, whose views otherwise bake every page twice in
+    /// motion (M35's field: 2.67 ms of page bake a moving frame against
+    /// 1.87). `CONTINUUM_SKY_LATER=1` keeps `sky_later` (development).
+    sky_now: bool,
     /// Cells waiting as last read back: queued, and made in that frame.
     cells_waiting: u32,
     /// The current bake budget (cones per frame).
@@ -2241,6 +2248,7 @@ impl VirtualCache {
             used_requested: false,
             cells_seen: [0; 4],
             cells_now: 0,
+            sky_now: options.bounce_cells && std::env::var_os("CONTINUUM_SKY_LATER").is_none(),
             cell_ms: 0.0,
             cells_fresh: 0,
             cells_target_ms: 0.0,
@@ -3670,7 +3678,13 @@ impl VirtualCache {
                 && self.model_frame > 0
                 && self.model_frame + 32 >= self.frame
                 && self.cell_ms > 0.0;
-            let left = if target > 0.0 && timed {
+            // While the view moves, the floor only: a moving view needs its
+            // pages first, and the cells catch up when it stops (clay
+            // Sponza's moving frames: 2.5 ms of gathers).
+            let moving_view = self.view_frame + 2 >= self.frame;
+            let left = if moving_view {
+                0
+            } else if target > 0.0 && timed {
                 let m = &self.model;
                 let ms = target - m.render - m.latency - m.cost * self.spent as f32;
                 // Fresh cells' first gathers count two re-gathers.
@@ -3679,9 +3693,16 @@ impl VirtualCache {
             } else {
                 (self.budget as u32).saturating_sub(self.spent) / CELL_COST
             };
+            // The floor while frames run over the cap (no time left):
+            // a quarter (M35's field in motion spent 1.6–2.0 ms on 64).
+            let floor = if left == 0 {
+                CELL_FLOOR / 4
+            } else {
+                CELL_FLOOR
+            };
             self.cells_now = left
-                .max(CELL_FLOOR)
-                .min(self.cells_waiting + CELL_FLOOR)
+                .max(floor)
+                .min(self.cells_waiting + floor)
                 .min(self.cell_budget());
         }
         // `collect` adds its wait to `waiting`.
@@ -4589,8 +4610,11 @@ impl VirtualCache {
         // lights, whose ledger re-bakes would clear the sky's guess, nor with
         // bounce light, whose samples keep the coarser pages they find, so a
         // different bake order would settle to a different image.
-        let sky_later =
-            self.sky && self.options.sky_later && self.moving == 0 && !self.options.indirect;
+        let sky_later = self.sky
+            && self.options.sky_later
+            && self.moving == 0
+            && !self.options.indirect
+            && !self.sky_now;
         let mut lit_reserved = 0u32;
         let order_len = order.len();
         for (n, (priority, k)) in order.into_iter().enumerate() {

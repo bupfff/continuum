@@ -2974,12 +2974,17 @@ fn cell_turned(gh: vec4<f32>) -> vec3<f32> {
 // twentieth of a cell past it. A cell straddling a thin wall saw the wall;
 // the points beyond it are left out.
 fn cell_open(gh: vec4<f32>, info: vec4<f32>, c: vec3<i32>, bucket: u32, s: f32, p: vec3<f32>) -> f32 {
+    // Nothing seen along the surface any way (most cells, and every cell
+    // not facing its bucket's axis): open.
+    let far = pack2x16float(vec2<f32>(CELL_SEEN_FAR));
+    if (bitcast<u32>(gh.z) == far && bitcast<u32>(gh.w) == far) { return 1.0; }
     let axis = bucket >> 1u;
-    let u = (axis + 1u) % 3u;
-    let v = (axis + 2u) % 3u;
+    // The bucket's tangent axes by fixed swizzles (not dynamic indexing).
+    let pf = cell_axes(p, axis);
+    let cf = cell_axes(vec3<f32>(c), axis);
     let off = unpack2x16float(bitcast<u32>(info.w));
-    let du = p[u] - (f32(c[u]) + off.x) * s;
-    let dv = p[v] - (f32(c[v]) + off.y) * s;
+    let du = pf.x - (cf.x + off.x) * s;
+    let dv = pf.y - (cf.y + off.y) * s;
     let ou = unpack2x16float(bitcast<u32>(gh.z));
     let ov = unpack2x16float(bitcast<u32>(gh.w));
     let lu = select(ou.y, ou.x, du > 0.0);
@@ -2987,6 +2992,13 @@ fn cell_open(gh: vec4<f32>, info: vec4<f32>, c: vec3<i32>, bucket: u32, s: f32, 
     let fade = 0.05 * s;
     return clamp(1.0 - (abs(du) - lu) / fade, 0.0, 1.0) * clamp(1.0 - (abs(dv) - lv) / fade, 0.0, 1.0);
 }
+
+// A vector's components along bucket axis `axis`'s two tangent axes
+// ((axis + 1) % 3, (axis + 2) % 3).
+fn cell_axes(x: vec3<f32>, axis: u32) -> vec2<f32> {
+    return select(select(x.zx, x.yz, axis == 0u), x.xy, axis == 2u);
+}
+
 
 // Whether the cell in `slot` (at coordinates `c`, size `s`) serves point
 // `p` with normal `n`: facing within 60°, its plane within half a cell, and
