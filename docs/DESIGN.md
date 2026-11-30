@@ -1821,6 +1821,12 @@ opt-in. Levers left, measured where noted:
   the rotational gradient doing the rest, or a curvature term in the
   plane test.
 
+**Known limit:** cells keep their light weighted by the lights' radiances
+at their gather (shading reads one record), so `set_light_radiance` does
+not re-weight bounce light until they gather again; the pages' channels
+did. A recombining pass over the cells when a radiance changes (channels
+are kept) would restore it.
+
 **Scope, in order.**
 - **M35:** bounce light from cells, Lambertian, static scenes, hardware
   rays. The pages' bounce samples are off when it is on.
