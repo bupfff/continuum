@@ -6,6 +6,42 @@ scene). Gate 1: `m35-gate1.md` (passed on bounce light and settling,
 failed on frames: the field 1.42× settled and 1.59× moving, clay Sponza
 1.17× moving).
 
+## Result: failed (criterion 3, the field's moving frames), 2026-11-30
+
+Rehearsal (every scene, one motion pass) passed all three criteria (the
+field 1.119× settled, 1.132× moving). The gate, run once at full size
+(4.9 min, the machine idle; output saved as it ran):
+
+### Speed (side by side, 1280×720, three motions)
+
+| Scene | Settled frame A / B | Moving A / B | p99 A / B | Settled A / B | Criteria 2, 3 |
+|---|---|---|---|---|---|
+| clay Sponza | 19.37 / 20.11 ms (1.038×) | 27.98 / 31.52 ms (1.126×) | 48.77 / 96.93 ms (1.987×) | 26.02 / 12.51 s | pass, pass |
+| field | 9.23 / 10.31 ms (1.117×) | 12.88 / 15.76 ms (**1.224×**) | 14.32 / 22.44 ms (1.567×) | 30.18 / 20.85 s | pass, **FAIL** |
+| room | 6.85 / 7.44 ms (1.086×) | 8.44 / 7.90 ms (0.936×) | 14.47 / 14.16 ms (0.979×) | 2.86 / 1.78 s (median of three: 2.90, 2.86, 2.82 / 1.82, 1.67, 1.78) | pass, pass |
+
+Also: under 1% without a page at 0.82 / 8.73 s, 0.36 / 0.17 s, 0.10 /
+0.07 s (clay Sponza's B: guessed skies, `sky_later`); settled again after
+the motion 10.56 / 2.41 s, 13.12 / 13.58 s, 0.14 / 0.14 s; without a page
+in motion 0.00 / 0.54%, 0.02 / 2.43%, 0.00 / 0.00%; GPU memory (B) 1178,
+881, 499 MB.
+
+### Against Cycles (640×360 from 2560×1440)
+
+| Scene | A | B | Change | Means A / B / Cycles | Settled (frame) A / B |
+|---|---|---|---|---|---|
+| clay Sponza (4 bounces) | 33.99% | **10.87%** | +23.12 points (bar +8) | 0.0107 / 0.0157 / 0.0154 | 110 / 99 |
+| field | 2.59% | 2.32% | +0.27 (bar −0.2) | 0.0681 / 0.0685 / 0.0687 | 208 / 197 |
+| room | 5.79% | 2.44% | +3.35 (bar −0.2) | 0.2637 / 0.2618 / 0.2624 | 66 / 69 |
+
+Criteria: 1 pass, 2 pass, 3 **FAIL** (the field's moving median, 1.224×
+against 1.15×; its settled frame and both other scenes pass).
+
+The second failed gate on frames: M35 parks (CLAUDE.md), `bounce_cells`
+stays opt-in, and the levers left go into DESIGN §3.4b. Clay Sponza's p99
+(1.99×, not a criterion) came out 1.08–1.45× in the side-by-side
+development runs with one motion pass; with three it did not hold.
+
 ## Development (2026-11-29/30, before the rehearsal)
 
 Tools: `cells_dev` (`CELLS_SIZE=full` 1280×720, `CELLS_PROFILE=1` each
