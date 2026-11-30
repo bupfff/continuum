@@ -2244,32 +2244,27 @@ estimates, and gates fail often, so treat them as ranges.
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-11-29, end of the twenty-first session, v0.3.2 + M34).**
+**Start here (updated 2026-11-30, the twenty-second session, v0.3.2 + M35–M36).**
 History lives in git and `docs/results/`; the plan below.
-- **Now:** phase 1 (strengthen the basics), measured by the scorecard
-  (`cargo run --release -p room3d --bin scorecard`, eight rows). From
-  Cycles: Sponza 20.73%, the field 2.59%, the room 5.79%, the movers
-  5.53%, the helmet 4.45%, Fox 2.05%, BrainStem 3.28%, the foliage 4.68%.
-  This session:
-  - M29 passed: `request_split` on;
-  - the scorecard field's sun moved in front of the camera;
-  - E6's foliage row added;
-  - posing and skinning made parallel;
-  - opt-in, gates not run: `error_target` (M30), `capped_rays` (M32),
-    `lag_rays` (M33, E5), `bounce_hit_rays` (M34); M31 parked. Each
-    result file says why.
-- **Next:** (1) the light bounce hits lose when read from pages (6–8% of
-  clay Sponza; `m34-development.md`), then Sponza at two bounces; (2)
-  each page's bounce and sky samples' cost (the field's settling,
-  BrainStem under `lag_rays`); (3) Sponza's anti-aliasing (13 of its 25
-  ms of camera passes).
-- **Pitfalls:** a GPU hang logs the user out: try dispatch-lengthening
-  changes alone and short first, read `gpuEvent-*.ips` after one. The
-  user runs `dist/Continuum Viewer.app`: rebuild it after viewer changes
-  (copy `target/release/viewer`, `strip -x`, `codesign --force --deep
-  --sign -`). `cargo fmt --all` and clippy (`-D warnings`) before pushing.
-  zsh does not word-split `$var`. This device's GPU timestamps arrive out
-  of order, so the bake budget runs on the 11 ms frame cap.
+- **Now:** bounce light from world-space cells (§3.4b; the user's choice
+  2026-11-29), opt-in. `bounce_cells` (M35, parked after two gates on the
+  field's moving frames, 1.22×): against Cycles clay Sponza 33.99% →
+  10.87%, the room 5.79% → 2.44%, the field 2.59% → 2.32%, settling
+  0.5–0.9×. `cell_walls` (M36, rehearsal failed on settling): the leak
+  scene (a dim room through a doorway) 17.87% → 7.45%, but clay Sponza
+  settles 2.2× slower (finer hit cells double its cells).
+- **Next:** (1) M36: hit cells finer only where light changes fast, cheaper
+  first gathers (`m36-gate1.md`'s levers); (2) M35's field motion levers
+  (§3.4b: `sky_later` off with cells, 2^19 slots); (3) ask the user about
+  `bounce_cells` on by default.
+- **Pitfalls:** cells' results vary run to run (a GPU race picks each
+  cell's first asker): repeat runs. Store whole `vec4`s into storage
+  (a component's store clobbers the others on Metal). The leak scene's
+  reference needs 32 bounces. A GPU hang logs the user out: try
+  dispatch-lengthening changes alone and short first. The user runs
+  `dist/Continuum Viewer.app`: rebuild it after viewer changes (copy
+  `target/release/viewer`, `strip -x`, `codesign --force --deep --sign
+  -`). `cargo fmt --all` and clippy (`-D warnings`) before pushing.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.
