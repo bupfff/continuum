@@ -16,8 +16,10 @@
 //! world-space cache at startup and moves objects through it.
 //!
 //! Command line, all optional: a `.glb`/`.gltf` path (or `--gltf file`) or
-//! `--scene showcase|room|field` (`--boulders N`); `--no-bounce`, `--cells`
-//! (bounce light from world-space cells: every bounce), `--no-aa`,
+//! `--scene showcase|room|field|rocks` (`--boulders N`, `--rocks N`: unique
+//! rocks streamed beyond memory, C flies); `--no-bounce`, `--cells`
+//! (bounce light from world-space cells: every bounce), `--error` (each
+//! frame's error against exact lighting, with a 95% bound), `--no-aa`,
 //! `--sky`, `--scale N` (render at 1/N of the window), `--no-vsync` (vsync
 //! is on, but off with `--frames` unless `--vsync`),
 //! `--exposure K`, `--no-cache` (a mask cone per pixel every frame),
@@ -55,6 +57,8 @@ use room3d::showcase::{self, PATH_FRAMES, Showcase};
 
 /// The unique rocks' scripted flight (C), in frames at 60 a second.
 const ROCK_FLIGHT_FRAMES: f32 = 2400.0;
+/// Which of M14's three flights (1: diagonal, 6 m up, looking down 15°).
+const ROCK_FLIGHT: usize = 1;
 use room3d::{movers, render_scene};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
@@ -527,7 +531,7 @@ impl World {
     fn path_camera(&self, frame: f32) -> Option<Camera> {
         if let Some(half) = self.flight_half {
             return Some(room3d::rocks::flight(
-                0,
+                ROCK_FLIGHT,
                 frame / ROCK_FLIGHT_FRAMES,
                 half,
                 self.fov,
@@ -556,18 +560,42 @@ impl World {
         let finest = rocks.finest_triangles();
         let half = rocks.half as f32;
         let fov = 50.0;
+        let camera = room3d::rocks::flight(ROCK_FLIGHT, 0.0, half, fov);
+        // A low, warm sun for long shadows (the gates' is 35° up): 14° up,
+        // 1 km away, 0.5° across, as bright.
+        let demo_sun = {
+            let (elevation, azimuth) = (14f32.to_radians(), 160f32.to_radians());
+            let toward = Vec3::new(
+                elevation.cos() * azimuth.cos(),
+                elevation.cos() * azimuth.sin(),
+                elevation.sin(),
+            );
+            let distance = 1000.0;
+            let size = 2.0 * distance * 0.25f32.to_radians().tan();
+            let w = -toward;
+            let a = Vec3::Z.cross(w).normalize() * size;
+            let b = w.cross(a).normalize() * size;
+            Light::rect(
+                RectLight {
+                    corner: toward * distance - (a + b) * 0.5,
+                    edge_u: a,
+                    edge_v: b,
+                    one_sided: true,
+                },
+                Vec3::new(1.0, 0.82, 0.62) * 15000.0,
+            )
+        };
         // A blue-white sky, as the boulder field's: a quarter of the sun's
         // irradiance over π.
-        let sun_rect = rocks.sun.as_rect().expect("a rectangular sun");
+        let sun_rect = demo_sun.as_rect().expect("a rectangular sun");
         let sun_center = sun_rect.corner + (sun_rect.edge_u + sun_rect.edge_v) * 0.5;
         let sun_distance = sun_center.length();
         let sun_solid =
             sun_rect.edge_u.length() * sun_rect.edge_v.length() / (sun_distance * sun_distance);
-        let sun_lum = rocks.sun.radiance.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let sun_lum = demo_sun.radiance.dot(Vec3::new(0.2126, 0.7152, 0.0722));
         let sun_e = sun_lum * sun_solid * (sun_center.z / sun_distance);
         let tint = Vec3::new(0.6, 0.75, 1.0);
         let sky = tint / (tint.element_sum() / 3.0) * (sun_e / 4.0 / std::f32::consts::PI);
-        let camera = room3d::rocks::flight(0, 0.0, half, fov);
         // The camera budget below: 8 × 2²⁰ triangles resident at most.
         let budget = 8u64 << 20;
         let summary = format!(
@@ -582,7 +610,7 @@ impl World {
             name: "rocks",
             surfaces: Vec::new(),
             albedo: Vec::new(),
-            light: rocks.sun.as_rect().expect("a rectangular sun"),
+            light: sun_rect,
             radiance: 1.0,
             first_mover: 0,
             texel: 0.0,
@@ -592,7 +620,7 @@ impl World {
             start: (camera.eye, camera.target),
             showcase: None,
             instanced: Some(Instanced {
-                lights: vec![rocks.sun],
+                lights: vec![demo_sun],
                 sun_added: true,
                 radius: rocks.half,
                 sky,
@@ -607,7 +635,8 @@ impl World {
             custom_environment: None,
             file_environment: None,
             animations: None,
-            exposure: 1.0,
+            // A half stop up: the low sun's ground reads dim at 1.
+            exposure: 1.5,
             // M14 gate 7's pools: an 8 × 2²⁰-triangle camera budget, a 2 GB
             // CPU cache, 491,520 triangles of lighting slots, a 256 MB
             // lighting cache.
@@ -684,6 +713,9 @@ struct Settings {
     /// Bounce light from world-space cells (`CacheOptions::bounce_cells`,
     /// experimental): every bounce, for static scenes with hardware rays.
     cells: bool,
+    /// Measure each frame's error against lighting exact at every pixel
+    /// (`CacheOptions::error_probes`, 512 probe pixels; about 1 ms).
+    probes: bool,
     anti_aliasing: bool,
     lighting: Lighting,
     scale: u32,
@@ -694,10 +726,11 @@ struct Settings {
 
 impl Settings {
     /// The settings a renderer is built with.
-    fn build_key(&self) -> (bool, bool, bool, Lighting, u32) {
+    fn build_key(&self) -> (bool, bool, bool, bool, Lighting, u32) {
         (
             self.bounce,
             self.cells,
+            self.probes,
             self.anti_aliasing,
             self.lighting.clone(),
             self.scale,
@@ -884,7 +917,7 @@ struct App {
     /// The unique rocks' grid side, for the panel's choice.
     rock_side: usize,
     /// The settings the renderer was built with.
-    built: (bool, bool, bool, Lighting, u32),
+    built: (bool, bool, bool, bool, Lighting, u32),
     /// Whether `--scale` was given (else Retina displays render at half).
     scale_given: bool,
     /// `--screenshot`: the last frame's image, written as a PNG.
@@ -1003,6 +1036,7 @@ impl App {
                 cache_options: continuum_gpu::CacheOptions {
                     sky_lag: true,
                     bounce_cells: settings.bounce && settings.cells,
+                    error_probes: if settings.probes { 512 } else { 0 },
                     ..Default::default()
                 },
                 anti_aliasing: settings.anti_aliasing,
@@ -1096,7 +1130,6 @@ impl App {
                     self.settings.lighting = world.lighting_by_default();
                     self.settings.bounce = world.bounce_by_default();
                     self.world = world;
-                    self.world.exposure = 1.0;
                     self.scene = choice;
                     self.camera = FlyCamera::looking_at(self.world.start.0, self.world.start.1);
                     self.time = 0.0;
@@ -1161,6 +1194,20 @@ impl App {
                     Some(mb) => format!("{} · {mb:.0} MB on the GPU", gpu.adapter_name),
                     None => gpu.adapter_name.clone(),
                 });
+                // Validated with suns and the uniform sky (M4 gate 13), not
+                // under an environment image: not shown there.
+                if let Some(Backend::Instanced(r)) = &gpu.backend
+                    && self.settings.probes
+                    && self.world.environment.is_none()
+                    && let Some(st) = r.stats()
+                    && st.error_bound > 0.0
+                {
+                    ui.small(format!(
+                        "Error against exact lighting: {:.2}% (95% bound {:.2}%; direct light and sky)",
+                        100.0 * st.error_estimate,
+                        100.0 * st.error_bound
+                    ));
+                }
                 if let Some(done) = settled {
                     ui.small(if done {
                         "Lighting settled"
@@ -1255,6 +1302,7 @@ impl App {
                                     "  every bounce (world-space cells)",
                                 ),
                             );
+                            ui.checkbox(&mut s.probes, "Measure error against exact lighting");
                             ui.checkbox(&mut s.anti_aliasing, "Anti-aliasing");
                             egui::ComboBox::from_label("Render scale")
                                 .selected_text(format!("1/{}", s.scale))
@@ -1929,7 +1977,7 @@ fn main() {
     world.cache = !has("--no-cache");
     world.exposure = arg("--exposure")
         .and_then(|k| k.parse().ok())
-        .unwrap_or(1.0);
+        .unwrap_or(world.exposure);
     if let Some(spec) = arg("--env") {
         let strength: f32 = arg("--env-strength")
             .and_then(|k| k.parse().ok())
@@ -1939,6 +1987,7 @@ fn main() {
     let settings = Settings {
         bounce: !has("--no-bounce") && (has("--bounce") || world.bounce_by_default()),
         cells: has("--cells"),
+        probes: has("--error"),
         anti_aliasing: !has("--no-aa"),
         lighting: if world.custom_environment.is_some() {
             Lighting::Custom
