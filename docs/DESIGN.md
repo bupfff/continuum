@@ -1821,6 +1821,13 @@ opt-in. Levers left, measured where noted:
   the rotational gradient doing the rest, or a curvature term in the
   plane test.
 
+**Folded in after M36's rehearsal (2026-11-30):** each cell's openness
+along its surface (third quartile, axis-facing surfaces) and its centred
+point are part of `bounce_cells`; `cell_walls` keeps only the hit-cell
+clamp. Clay Sponza 10.82% → 10.17% from Cycles, the room 2.47% → 2.34%,
+the field 2.32% → 2.26%, the leak scene about 18% → 11.9%, settling
+unchanged (`m36-gate1.md`).
+
 **Known limit:** cells keep their light weighted by the lights' radiances
 at their gather (shading reads one record), so `set_light_radiance` does
 not re-weight bounce light until they gather again; the pages' channels
@@ -2256,12 +2263,15 @@ estimates, and gates fail often, so treat them as ranges.
 **Start here (updated 2026-11-30, the twenty-second session, v0.3.2 + M35–M36).**
 History lives in git and `docs/results/`; the plan below.
 - **Now:** bounce light from world-space cells (§3.4b; the user's choice
-  2026-11-29), opt-in. `bounce_cells` (M35, parked after two gates on the
-  field's moving frames, 1.22×): against Cycles clay Sponza 33.99% →
-  10.87%, the room 5.79% → 2.44%, the field 2.59% → 2.32%, settling
-  0.5–0.9×. `cell_walls` (M36, rehearsal failed on settling): the leak
-  scene (a dim room through a doorway) 17.87% → 7.45%, but clay Sponza
-  settles 2.2× slower (finer hit cells double its cells).
+  2026-11-29), opt-in. `bounce_cells` (M35 parked on the field's moving
+  frames, 1.22×; M36's centred points and openness folded in): against
+  Cycles clay Sponza 33.99% → 10.17%, the room 5.79% → 2.34%, the field
+  2.59% → 2.26%, settling 0.5–0.9×; rough-lobe ratios carried. The viewer
+  shows cells (`--cells`), the rock world streamed beyond memory (`--scene
+  rocks`) and a measured-error readout (`--error`); `docs/DEMO.md` and
+  `docs/demo/` hold the showcase's script, clips and comparisons.
+  `cell_walls` (the hit-cell clamp alone now): the leak scene to 7.5%, at
+  2.2× clay Sponza's settling.
 - **Next:** (1) M36: hit cells finer only where light changes fast, cheaper
   first gathers (`m36-gate1.md`'s levers); (2) M35's field motion levers
   (§3.4b: `sky_later` off with cells, 2^19 slots); (3) ask the user about

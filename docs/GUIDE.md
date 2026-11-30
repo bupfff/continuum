@@ -538,17 +538,20 @@ For a window, see `apps/viewer`, which flies through a file with
     good enough to rely on: a deforming character can settle up to 0.3
     points further from a reference, and Sponza's error rises for its
     first seconds after a stop (`docs/results/m30-development.md`).
-  - `cache_options.bounce_cells` (experimental, M35; off by default) takes
-    bounce light from world-space cells instead of the pages' samples
-    (DESIGN §3.4b): every bounce, by rays at each cell's hits. Against
-    Cycles, clay Sponza 34% → 11%, the closed room 5.8% → 2.4%, the field
-    2.6% → 2.3%; views settle in half to nine tenths the time. The field's
-    moving frames take about 1.2× as long (`docs/results/m35-gate2.md`).
-    Lambertian, static scenes, hardware rays; light colours fixed (with
+  - `cache_options.bounce_cells` (experimental, M35–M36; off by default)
+    takes bounce light from world-space cells instead of the pages' samples
+    (DESIGN §3.4b): every bounce, by rays at each cell's hits, each cell
+    gathering at its centre and kept from carrying light past walls along
+    its surface. Against Cycles, clay Sponza 34% → 10.2%, the closed room
+    5.8% → 2.3%, the field 2.6% → 2.3%; views settle in half to nine tenths
+    the time. The field's moving frames take about 1.2× as long
+    (`docs/results/m35-gate2.md`). Lambertian bounce with rough-lobe
+    corrections, static scenes, hardware rays; light colours fixed (with
     cells, `set_light_radiance` re-weights bounce light only at the cells'
-    next gather). `cache_options.cell_walls` (M36, experimental) keeps
-    cells' light from crossing thin walls and misplacing doorway light
-    (`docs/results/m36-gate1.md`), at up to 2× the settling time.
+    next gather). `cache_options.cell_walls` (M36, experimental) also keeps
+    hits' cells at most a level coarser than the gathering cell's (light
+    through a doorway: `docs/results/m36-gate1.md`), at up to 2× the
+    settling time.
   - Off, every pixel traces a cone per light every frame: exact, and slow at
     scale.
   - Tuning lives in `CacheOptions`.

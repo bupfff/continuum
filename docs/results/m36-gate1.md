@@ -82,3 +82,22 @@ changes fast (its gradient, or its openness closing within the cell)
 instead of everywhere; or the leak scene's bar restated for doorway light
 (the thin wall itself is fixed: openness alone on a closed wall shows no
 leak).
+
+## After the rehearsal (2026-11-30): two parts into `bounce_cells`
+
+The centred points and the openness (third quartile, axis-facing surfaces)
+cost nothing in settling (clay Sponza 41–45k cells, 25.6–26.5 s against
+25.2 s); only the hit-cell clamp doubled the cells. Those two now belong to
+`bounce_cells` itself, and `cell_walls` is the clamp alone. Cells against
+Cycles (quality measure, one run each), before → after:
+
+| Scene | Before | After |
+|---|---|---|
+| clay Sponza (4 bounces) | 10.82% | 10.17% |
+| room | 2.47% | 2.34% |
+| field | 2.32% | 2.26% |
+| leak scene (32 bounces) | 15.6–20.6% | 11.87% |
+
+Settling at 1280×720 (`cells_dev`): clay Sponza 17.3 s, the field 21.6 s
+(before: 15–25 s and about 22 s). The demo's comparison images
+(`docs/demo/compare_*.png`) are from the after column.

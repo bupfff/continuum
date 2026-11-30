@@ -2970,11 +2970,10 @@ fn cell_turned(gh: vec4<f32>) -> vec3<f32> {
 
 // How far point `p` lies within where the cell at coordinates `c` (size
 // `s`, bucket `bucket`; its info `info`, its record's third word `gh`) saw
-// from its point along its surface (`cell_walls`): 1 inside, fading to 0 a
+// from its point along its surface: 1 inside, fading to 0 a
 // twentieth of a cell past it. A cell straddling a thin wall saw the wall;
 // the points beyond it are left out.
 fn cell_open(gh: vec4<f32>, info: vec4<f32>, c: vec3<i32>, bucket: u32, s: f32, p: vec3<f32>) -> f32 {
-    if (vc.cells2.w == 0u) { return 1.0; }
     let axis = bucket >> 1u;
     let u = (axis + 1u) % 3u;
     let v = (axis + 2u) % 3u;

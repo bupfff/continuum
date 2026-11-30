@@ -2309,8 +2309,8 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     let pixel_cell = fract(pl.w) < 0.25;
     let mesh = bitcast<u32>(info.x);
     let first = bitcast<u32>(cell_data[at + 6u].w) == 0u;
-    // With `cell_walls`, a first gather moves the cell's point to its
-    // centre where the surface passes there: reads weigh cells as lying at
+    // A first gather moves the cell's point to its centre where the
+    // surface passes there: reads weigh cells as lying at
     // their centres, and one asker's point anywhere in a large cell
     // misplaced its light (doorways, corners). The centre on the asker's
     // plane, dropped onto the surface below or above it (within a quarter
@@ -2319,7 +2319,7 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     let s_cell = cell_size(level);
     if (li == 0u) {
         var to_point = vec4<f32>(pl.xyz, 0.0);
-        if (first && vc.cells2.w != 0u) {
+        if (first) {
             let centre = (floor(pl.xyz / s_cell) + vec3<f32>(0.5)) * s_cell;
             let q = centre - n * dot(centre - pl.xyz, n);
             let above = q + n * (0.25 * s_cell);

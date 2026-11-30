@@ -346,8 +346,11 @@ pub struct CacheOptions {
     /// hemicube's bins from its point (direct light and sky at the hits by
     /// rays, the hits' own bounce light from coarser cells there), again
     /// while short of `cell_bounces`. Shading reads the eight cells around
-    /// a point; the pages' bounce samples are off. Lambertian, static
-    /// scenes, hardware rays. Experimental; off by default.
+    /// a point; the pages' bounce samples are off. Each cell gathers at
+    /// its centre (where the surface passes there) and serves no point
+    /// beyond what its gather saw along its surface (a thin wall's other
+    /// side; M36). Lambertian with rough-lobe ratios, static scenes,
+    /// hardware rays. Experimental; off by default.
     pub bounce_cells: bool,
     /// Cells' size against their distance from the camera (radians).
     pub cell_angle: f32,
@@ -362,15 +365,12 @@ pub struct CacheOptions {
     /// Slots in the cells' table (a power of two; 200 bytes each with the
     /// queue).
     pub cell_slots: u32,
-    /// Cells that keep light where it belongs (M36): each keeps how far its
-    /// gather saw along its surface in its bucket's four tangent directions
-    /// (the third quartile of its grazing rays' distances; walls, floors
-    /// and ceilings only), and a read leaves out a cell whose point lies
-    /// further from the reader that way (a thin wall's other side); a
-    /// first gather moves the cell's point to its centre where the surface
-    /// passes there; a hit's cell is at most one level coarser than the
-    /// gathering cell's (light through a doorway changes within a coarse
-    /// cell). Experimental (M36); off by default.
+    /// With `bounce_cells`, a hit's cell at most one level coarser than
+    /// the gathering cell's (M36): light through a doorway changes within
+    /// a coarse cell (the leak scene 11–12% → 7.5% from Cycles), at up to
+    /// twice the cells and settling time (clay Sponza). Each cell's
+    /// openness along its surface and its centred point (also M36) are
+    /// part of `bounce_cells`. Experimental; off by default.
     pub cell_walls: bool,
     /// Capped cones handed to rays (M32): with the area pass (hardware
     /// rays, no movers), a static rect light's cone stops after 512 nodes

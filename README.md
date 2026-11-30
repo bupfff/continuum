@@ -181,6 +181,17 @@ the image.
   <img alt="Continuum and Cycles side by side: five lamps at night with bounce light, 3.07% from Cycles" src="docs/images/compare/lamps.jpg" width="860">
 </p>
 
+Experimental, every bounce from world-space cells (`CacheOptions::bounce_cells`;
+[DESIGN §3.4b](docs/DESIGN.md)): bounce light in pages (the default) | cells | Cycles,
+the same camera and exposure. Sponza in clay, where every bit of light in the galleries
+has bounced, goes from 34.0% to 10.2% from Cycles' four bounces; the closed room from
+5.8% to 2.3%.
+
+<p align="center">
+  <img alt="Sponza in clay: bounce light in pages 34.0% from Cycles, world-space cells 10.2%, and Cycles" src="docs/demo/compare_clay_sponza.png" width="860">
+  <img alt="The closed room: bounce light in pages 5.8% from Cycles, world-space cells 2.3%, and Cycles" src="docs/demo/compare_room.png" width="860">
+</p>
+
 <details>
 <summary>More comparisons: foliage, environment sky, normal maps</summary>
 
@@ -360,7 +371,10 @@ App::new()
   (a sky, an environment or a sun); more on request
   (`CacheOptions::bounces`). Bounce rays' hits are lit by rays, so a view
   settles without waiting on the pages of everything its bounce rays
-  reach.
+  reach. Experimental, every bounce from world-space cells in a GPU hash
+  grid (`bounce_cells`; static scenes): Sponza in clay 34% → 10% from
+  Cycles' four bounces, settling in 0.5–0.9× the time, at up to 1.2× the
+  frame in motion.
 - **Moving objects**, exactly, in the same frame; glTF animations play
   through them.
 - **Animated characters:** glTF skins and morph targets, posed as Blender
@@ -383,8 +397,11 @@ App::new()
 - **glTF 2.0** import and export, with cameras, lights and animations.
 - **Bevy 0.20 plugin:** a camera's view rendered by Continuum, with
   entities moving its objects.
-- **Viewer:** fly through the showcase, the boulder field, or your own
-  file, with a panel for its settings; a download for Apple silicon Macs.
+- **Viewer:** fly through the showcase, the boulder field, 36,864 unique
+  rocks streamed beyond memory (`--scene rocks`, C flies), or your own
+  file, with a panel for its settings (bounce light from cells,
+  `--cells`; each frame's measured error against exact lighting,
+  `--error`); a download for Apple silicon Macs.
 
 </details>
 
