@@ -40,6 +40,10 @@ Before: plug the laptop in, close other apps, let it cool. The fanless Air slows
 - **Be upfront:** the cells build on spatial-hash radiance caching (Binder et al. 2019; SHaRC) and irradiance caching's records, radii and gradients (Ward 1988, Ward and Heckbert 1992). What's ours is the paradigm around them: no rasterization anywhere, visibility through mask cones, a persistent view-dependent cache, streaming certified bit-exact, and the error bound.
 - Cells are experimental (off by default): the boulder field's moving frames run about 1.2× slower with them; static scenes, Lambertian bounce.
 
+## Side by side with Cycles
+
+`docs/demo/compare_clay_sponza.png` and `docs/demo/compare_room.png`: bounce light in pages | world-space cells | Cycles, from the same camera at one exposure, each labelled with its measured error (Sponza in clay 34.0% → 10.8%; the room 5.8% → 2.5%). Open them full screen during segment 3.
+
 ## If asked
 
 - **Hardware:** a fanless M4 MacBook Air (Metal hardware ray queries through wgpu); compute shaders only, no raster pipeline.
