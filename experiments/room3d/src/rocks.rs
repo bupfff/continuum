@@ -210,11 +210,32 @@ impl Shape {
     /// level's, at the finest grid's vertices (both meshes interpolated
     /// along their own triangles at the same chart coordinates).
     pub fn error(&self, level: usize) -> f32 {
+        self.error_with(&self.finest_points(), level)
+    }
+
+    /// [`Shape::error`] against the finest grid's points given
+    /// ([`Shape::finest_points`]): the same values, the finest level
+    /// evaluated once for every level and the proxy.
+    pub fn error_with(&self, finest_points: &[Vec3], level: usize) -> f32 {
         let finest = OCTAVES - 1;
         if level >= finest {
             return 0.0;
         }
-        self.error_of(1 << (finest - level), level + 1)
+        self.error_of(finest_points, 1 << (finest - level), level + 1)
+    }
+
+    /// The finest grid's vertices' points, row by row in `j` within `i`
+    /// (`(nu + 1) × (nv + 1)`).
+    pub fn finest_points(&self) -> Vec<Vec3> {
+        let finest = OCTAVES - 1;
+        let (nu, nv) = (BASE_SEGMENTS << finest, (BASE_SEGMENTS << finest) / 2);
+        let mut points = Vec::with_capacity((nu + 1) * (nv + 1));
+        for i in 0..=nu {
+            for j in 0..=nv {
+                points.push(self.point(i as f32 / nu as f32, j as f32 / nv as f32, OCTAVES));
+            }
+        }
+        points
     }
 
     /// The proxy level (M14 gate 4): `PROXY_SEGMENTS` around, the first
@@ -233,23 +254,42 @@ impl Shape {
 
     /// The proxy's largest distance from the finest level (as `error`).
     pub fn proxy_error(&self) -> f32 {
-        self.error_of((BASE_SEGMENTS << (OCTAVES - 1)) / PROXY_SEGMENTS, 1)
+        self.proxy_error_with(&self.finest_points())
+    }
+
+    /// [`Shape::proxy_error`] against the finest grid's points given.
+    pub fn proxy_error_with(&self, finest_points: &[Vec3]) -> f32 {
+        self.error_of(
+            finest_points,
+            (BASE_SEGMENTS << (OCTAVES - 1)) / PROXY_SEGMENTS,
+            1,
+        )
     }
 
     /// The largest distance from a level `step` times coarser than the
     /// finest, with `octaves` octaves, to the finest, at the finest grid's
     /// vertices.
-    fn error_of(&self, step: usize, octaves: usize) -> f32 {
+    fn error_of(&self, finest_points: &[Vec3], step: usize, octaves: usize) -> f32 {
         let finest = OCTAVES - 1;
         let level = octaves - 1;
         let (nu, nv) = (BASE_SEGMENTS << finest, (BASE_SEGMENTS << finest) / 2);
         let (lu, lv) = (nu / step, nv / step);
-        let grid =
-            |i: usize, j: usize| self.point(i as f32 / lu as f32, j as f32 / lv as f32, level + 1);
+        // The level's grid, each point once.
+        let mut level_points = Vec::with_capacity((lu + 1) * (lv + 1));
+        for i in 0..=lu {
+            for j in 0..=lv {
+                level_points.push(self.point(
+                    i as f32 / lu as f32,
+                    j as f32 / lv as f32,
+                    level + 1,
+                ));
+            }
+        }
+        let grid = |i: usize, j: usize| level_points[i * (lv + 1) + j];
         let mut worst = 0.0f32;
         for i in 0..=nu {
             for j in 0..=nv {
-                let p = self.point(i as f32 / nu as f32, j as f32 / nv as f32, OCTAVES);
+                let p = finest_points[i * (nv + 1) + j];
                 // The level's quad and the position in it (its split as
                 // `Surface::parametric`: triangles a-b-c and a-c-d).
                 let (ci, cj) = ((i / step).min(lu - 1), (j / step).min(lv - 1));
@@ -427,6 +467,9 @@ impl Rocks {
                     scope.spawn(move || {
                         part.iter()
                             .map(|(shape, _, _, _)| {
+                                // The finest level's points, once a rock:
+                                // every level's error and the proxy's.
+                                let finest = shape.finest_points();
                                 let finer = (1..OCTAVES)
                                     .map(|l| Level {
                                         surface: if on_demand {
@@ -434,7 +477,7 @@ impl Rocks {
                                         } else {
                                             shape.surface(l)
                                         },
-                                        error: shape.error(l),
+                                        error: shape.error_with(&finest, l),
                                         triangles: Shape::triangles_at_most(l),
                                     })
                                     .collect();
@@ -460,11 +503,11 @@ impl Rocks {
                                 (
                                     surface,
                                     Levels {
-                                        base_error: shape.error(0),
+                                        base_error: shape.error_with(&finest, 0),
                                         finer,
                                         proxy: proxies.then(|| Level {
                                             surface: shape.proxy(),
-                                            error: shape.proxy_error(),
+                                            error: shape.proxy_error_with(&finest),
                                             triangles: 0,
                                         }),
                                     },
@@ -545,9 +588,11 @@ impl Rocks {
         )
     }
 
-    /// Triangles of every rock's finest level.
+    /// Triangles of every rock's finest level (at most, where camera
+    /// levels are produced on demand and the scene holds none of them).
     pub fn finest_triangles(&self) -> u64 {
-        self.scene
+        let held: u64 = self
+            .scene
             .geometry_levels
             .iter()
             .flatten()
@@ -556,7 +601,12 @@ impl Rocks {
                     .last()
                     .map_or(0, |f| f.surface.triangles.len() as u64)
             })
-            .sum()
+            .sum();
+        if held > 0 {
+            held
+        } else {
+            self.positions.len() as u64 * Shape::triangles_at_most(OCTAVES - 1) as u64
+        }
     }
 }
 

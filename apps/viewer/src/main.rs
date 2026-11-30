@@ -52,6 +52,9 @@ use continuum_gpu::{
 };
 use room3d::field::Field;
 use room3d::showcase::{self, PATH_FRAMES, Showcase};
+
+/// The unique rocks' scripted flight (C), in frames at 60 a second.
+const ROCK_FLIGHT_FRAMES: f32 = 2400.0;
 use room3d::{movers, render_scene};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
@@ -97,6 +100,11 @@ struct World {
     animations: Option<continuum_gltf::Animations>,
     /// The display's exposure (instanced scenes): `--exposure`, `[` and `]`.
     exposure: f32,
+    /// Camera levels and lighting levels streamed by need (the unique
+    /// rocks: a world larger than memory, M14).
+    streaming: Option<continuum_gpu::StreamOptions>,
+    /// The unique rocks' field half width, for their scripted flight (C).
+    flight_half: Option<f32>,
 }
 
 /// An instanced scene with its lights and sky, positioned relative to
@@ -189,6 +197,8 @@ impl World {
             file_environment: None,
             animations: None,
             exposure: 1.0,
+            streaming: None,
+            flight_half: None,
         }
     }
 
@@ -284,6 +294,8 @@ impl World {
             file_environment: None,
             animations: None,
             exposure: 1.0,
+            streaming: None,
+            flight_half: None,
         }
     }
 
@@ -443,6 +455,8 @@ impl World {
             file_environment: None,
             animations,
             exposure: 1.0,
+            streaming: None,
+            flight_half: None,
         })
     }
 
@@ -482,6 +496,8 @@ impl World {
             file_environment: None,
             animations: None,
             exposure: 1.0,
+            streaming: None,
+            flight_half: None,
         }
     }
 
@@ -509,7 +525,101 @@ impl World {
     }
 
     fn path_camera(&self, frame: f32) -> Option<Camera> {
+        if let Some(half) = self.flight_half {
+            return Some(room3d::rocks::flight(
+                0,
+                frame / ROCK_FLIGHT_FRAMES,
+                half,
+                self.fov,
+            ));
+        }
         self.showcase.as_ref().map(|s| s.camera(frame))
+    }
+
+    /// The scripted camera path's length in frames (at 60 a second).
+    fn path_frames(&self) -> f32 {
+        if self.flight_half.is_some() {
+            ROCK_FLIGHT_FRAMES
+        } else {
+            PATH_FRAMES as f32
+        }
+    }
+
+    /// Unique rocks on a `side × side` grid 6 m apart, each its own shape
+    /// with camera levels and lighting levels produced on demand and
+    /// streamed (M14 gates 5–7: 36,864 of them, far more detail than the
+    /// machine's memory, flown within 60 fps with the lighting certified).
+    fn rocks(side: usize) -> World {
+        let start = Instant::now();
+        let rocks = room3d::rocks::Rocks::lighting_on_demand(side, 6.0);
+        let count = rocks.positions.len();
+        let finest = rocks.finest_triangles();
+        let half = rocks.half as f32;
+        let fov = 50.0;
+        // A blue-white sky, as the boulder field's: a quarter of the sun's
+        // irradiance over π.
+        let sun_rect = rocks.sun.as_rect().expect("a rectangular sun");
+        let sun_center = sun_rect.corner + (sun_rect.edge_u + sun_rect.edge_v) * 0.5;
+        let sun_distance = sun_center.length();
+        let sun_solid =
+            sun_rect.edge_u.length() * sun_rect.edge_v.length() / (sun_distance * sun_distance);
+        let sun_lum = rocks.sun.radiance.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let sun_e = sun_lum * sun_solid * (sun_center.z / sun_distance);
+        let tint = Vec3::new(0.6, 0.75, 1.0);
+        let sky = tint / (tint.element_sum() / 3.0) * (sun_e / 4.0 / std::f32::consts::PI);
+        let camera = room3d::rocks::flight(0, 0.0, half, fov);
+        // The camera budget below: 8 × 2²⁰ triangles resident at most.
+        let budget = 8u64 << 20;
+        let summary = format!(
+            "{} unique rocks, {} triangles at their finest ({:.0}× the {} the GPU holds), streamed; built in {:.1} s",
+            thousands(count),
+            thousands(finest as usize),
+            finest as f64 / budget as f64,
+            thousands(budget as usize),
+            start.elapsed().as_secs_f64()
+        );
+        World {
+            name: "rocks",
+            surfaces: Vec::new(),
+            albedo: Vec::new(),
+            light: rocks.sun.as_rect().expect("a rectangular sun"),
+            radiance: 1.0,
+            first_mover: 0,
+            texel: 0.0,
+            probes: 0.0,
+            fov,
+            speed: 6.0,
+            start: (camera.eye, camera.target),
+            showcase: None,
+            instanced: Some(Instanced {
+                lights: vec![rocks.sun],
+                sun_added: true,
+                radius: rocks.half,
+                sky,
+                origin: DVec3::ZERO,
+                summary,
+                scene: rocks.scene,
+            }),
+            scale: 1,
+            cache: true,
+            sky: false,
+            environment: None,
+            custom_environment: None,
+            file_environment: None,
+            animations: None,
+            exposure: 1.0,
+            // M14 gate 7's pools: an 8 × 2²⁰-triangle camera budget, a 2 GB
+            // CPU cache, 491,520 triangles of lighting slots, a 256 MB
+            // lighting cache.
+            streaming: Some(continuum_gpu::StreamOptions {
+                budget_triangles: 8 << 20,
+                cpu_cache_bytes: 2 << 30,
+                lighting_triangles: 491_520,
+                lighting_cache_bytes: 256 << 20,
+                ..Default::default()
+            }),
+            flight_half: Some(half),
+        }
     }
 }
 
@@ -639,6 +749,8 @@ enum SceneChoice {
     Showcase,
     Room,
     Field(usize),
+    /// Unique rocks on a grid this many a side, streamed.
+    Rocks(usize),
     Gltf(PathBuf),
 }
 
@@ -648,6 +760,7 @@ impl SceneChoice {
             SceneChoice::Showcase => World::showcase(),
             SceneChoice::Room => World::room(),
             SceneChoice::Field(n) => World::field(*n),
+            SceneChoice::Rocks(side) => World::rocks(*side),
             SceneChoice::Gltf(path) => World::gltf(path, ground, emitters)?,
         })
     }
@@ -657,6 +770,10 @@ impl SceneChoice {
             SceneChoice::Showcase => "Showcase (a gallery)".into(),
             SceneChoice::Room => "Room".into(),
             SceneChoice::Field(n) => format!("Boulder field ({} boulders)", thousands(*n)),
+            SceneChoice::Rocks(side) => format!(
+                "Unique rocks ({}, streamed beyond memory)",
+                thousands(side * side)
+            ),
             SceneChoice::Gltf(path) => path.file_name().map_or_else(
                 || path.display().to_string(),
                 |f| f.to_string_lossy().into(),
@@ -764,6 +881,8 @@ struct App {
     record_start: Option<FlyCamera>,
     /// Boulders for the field's button.
     boulders: usize,
+    /// The unique rocks' grid side, for the panel's choice.
+    rock_side: usize,
     /// The settings the renderer was built with.
     built: (bool, bool, bool, Lighting, u32),
     /// Whether `--scale` was given (else Retina displays render at half).
@@ -888,6 +1007,7 @@ impl App {
                 },
                 anti_aliasing: settings.anti_aliasing,
                 bounce: settings.bounce,
+                streaming: world.streaming,
                 bloom: settings.bloom.then(continuum_gpu::Bloom::default),
                 tone_map: settings.tone_map,
                 ..Default::default()
@@ -1021,6 +1141,18 @@ impl App {
             .collapsible(true)
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new(self.scene.describe()).strong());
+                if let Some(Backend::Instanced(r)) = &gpu.backend
+                    && let Some(st) = r.stream_stats()
+                {
+                    ui.small(format!(
+                        "Streaming: {} of {} triangles resident ({:.0}%), {} loads this frame, CPU cache {:.0} MB",
+                        thousands(st.resident_triangles as usize),
+                        thousands(st.capacity_triangles as usize),
+                        100.0 * st.resident_triangles as f64 / st.capacity_triangles.max(1) as f64,
+                        st.loads,
+                        st.cpu_cache_bytes as f64 / 1e6
+                    ));
+                }
                 ui.label(format!(
                     "{:.0} fps ({:.1} ms) at {}×{}",
                     self.rate.0, self.rate.1, gpu.config.width, gpu.config.height
@@ -1058,6 +1190,19 @@ impl App {
                                 ui.selectable_value(&mut self.boulders, n, thousands(n));
                             }
                         });
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Unique rocks").clicked() {
+                        work = Some(Pending::Load(SceneChoice::Rocks(self.rock_side)));
+                    }
+                    egui::ComboBox::from_id_salt("rocks")
+                        .selected_text(thousands(self.rock_side * self.rock_side))
+                        .show_ui(ui, |ui| {
+                            for side in [64, 96, 128, 192] {
+                                ui.selectable_value(&mut self.rock_side, side, thousands(side * side));
+                            }
+                        });
+                    ui.small("streamed beyond memory; C flies");
                 });
                 if ui.button("Open a glTF file…").clicked()
                     && let Some(path) = rfd::FileDialog::new()
@@ -1202,7 +1347,7 @@ impl App {
             self.time += dt * 60.0;
         }
         if let Some(t) = &mut self.path {
-            *t = (*t + dt * 60.0) % PATH_FRAMES as f32;
+            *t = (*t + dt * 60.0) % self.world.path_frames();
             if let Some(c) = self.world.path_camera(*t) {
                 self.camera = FlyCamera::looking_at(c.eye, c.target);
             }
@@ -1277,7 +1422,10 @@ impl ApplicationHandler for App {
                     if code == KeyCode::KeyP && !repeat {
                         self.paused = !self.paused;
                     }
-                    if code == KeyCode::KeyC && !repeat && self.world.showcase.is_some() {
+                    if code == KeyCode::KeyC
+                        && !repeat
+                        && (self.world.showcase.is_some() || self.world.flight_half.is_some())
+                    {
                         self.path = match self.path {
                             Some(_) => None,
                             None => Some(0.0),
@@ -1756,12 +1904,21 @@ fn main() {
         (None, None | Some("showcase")) => SceneChoice::Showcase,
         (None, Some("room")) => SceneChoice::Room,
         (None, Some("field")) => SceneChoice::Field(boulders),
+        (None, Some("rocks")) => SceneChoice::Rocks(
+            arg("--rocks")
+                .and_then(|n| n.parse::<usize>().ok())
+                .map_or(96, |n| (n as f64).sqrt().round() as usize),
+        ),
         (None, Some(other)) => {
             eprintln!("Unknown scene {other:?}: use showcase, room or field, or --gltf <file>.");
             std::process::exit(2);
         }
     };
     let (ground, emitters) = (!has("--no-ground"), has("--emitters-as-lights"));
+    let rock_side = match &scene {
+        SceneChoice::Rocks(side) => *side,
+        _ => 96,
+    };
     let (scene, mut world, message) = match scene.load(ground, emitters) {
         Ok(world) => (scene, world, None),
         Err(e) => {
@@ -1860,6 +2017,7 @@ fn main() {
         show_panel: !has("--no-panel"),
         record_start: None,
         boulders,
+        rock_side,
         built,
         scale_given: arg("--scale").is_some(),
         screenshot: arg("--screenshot").map(PathBuf::from),
