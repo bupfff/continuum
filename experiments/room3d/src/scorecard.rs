@@ -669,9 +669,11 @@ pub fn foliage_case() -> Case {
 
 /// Light leaking through a thin wall (DESIGN §3.4b's risks): the
 /// showcase's room (its skylight, radiance 70) and a closed room beside it
-/// across a 2 cm wall (the room's far wall, y = 4), lit by a dim panel of
-/// its own (radiance 1.4, a fiftieth), seen from inside the dim room toward
-/// the shared wall's foot. The two floors share a plane and a normal.
+/// across a 2 cm wall (the room's far wall, y = 4) with a doorway at its
+/// end (x 4–4.8, up to 2.2 m), lit by a dim panel of its own (radiance
+/// 1.4, a fiftieth), seen from inside the dim room toward the wall's foot
+/// and through the doorway. The two floors share a plane and a normal: a
+/// cell straddling the wall would carry the bright room's light across.
 pub fn leak_case() -> Case {
     let s = Showcase::new();
     let n = s.first_mover;
@@ -681,13 +683,79 @@ pub fn leak_case() -> Case {
     let (w, h) = (5.0, 3.0);
     let (y0, y1) = (4.02, 8.02);
     let d = y1 - y0;
+    let (door0, door1, top) = (4.0, 4.8, 2.2);
     let grey = Vec3::new(0.7, 0.7, 0.7);
-    let mut geometries: Vec<Surface> = s.surfaces[..n].to_vec();
-    let mut albedo: Vec<Vec3> = s.albedo[..n].to_vec();
+    // The showcase's far wall (its third surface) gives way to one with
+    // the doorway.
+    let mut geometries: Vec<Surface> = Vec::new();
+    let mut albedo: Vec<Vec3> = Vec::new();
+    for k in 0..n {
+        if k != 2 {
+            geometries.push(s.surfaces[k].clone());
+            albedo.push(s.albedo[k]);
+        }
+    }
+    let far = s.albedo[2];
+    let y = 4.0;
     for (q, a) in [
-        // The shared wall's far face, facing +y.
+        // The bright room's side of the wall, facing −y: left of the
+        // doorway, right of it, above it.
         (
-            quad(Vec3::new(0.0, y0, 0.0), Vec3::Z * h, Vec3::X * w),
+            quad(Vec3::new(0.0, y, 0.0), Vec3::X * door0, Vec3::Z * h),
+            far,
+        ),
+        (
+            quad(Vec3::new(door1, y, 0.0), Vec3::X * (w - door1), Vec3::Z * h),
+            far,
+        ),
+        (
+            quad(
+                Vec3::new(door0, y, top),
+                Vec3::X * (door1 - door0),
+                Vec3::Z * (h - top),
+            ),
+            far,
+        ),
+        // The dim room's side, facing +y.
+        (
+            quad(Vec3::new(0.0, y0, 0.0), Vec3::Z * h, Vec3::X * door0),
+            grey,
+        ),
+        (
+            quad(
+                Vec3::new(door1, y0, 0.0),
+                Vec3::Z * h,
+                Vec3::X * (w - door1),
+            ),
+            grey,
+        ),
+        (
+            quad(
+                Vec3::new(door0, y0, top),
+                Vec3::Z * (h - top),
+                Vec3::X * (door1 - door0),
+            ),
+            grey,
+        ),
+        // The doorway's jambs and lintel, and the wall's top.
+        (
+            quad(Vec3::new(door0, y, 0.0), Vec3::Y * 0.02, Vec3::Z * top),
+            grey,
+        ),
+        (
+            quad(Vec3::new(door1, y, 0.0), Vec3::Z * top, Vec3::Y * 0.02),
+            grey,
+        ),
+        (
+            quad(
+                Vec3::new(door0, y, top),
+                Vec3::Y * 0.02,
+                Vec3::X * (door1 - door0),
+            ),
+            grey,
+        ),
+        (
+            quad(Vec3::new(0.0, y, h), Vec3::X * w, Vec3::Y * 0.02),
             grey,
         ),
         // The dim room's floor, ceiling and three walls, facing in.
@@ -708,11 +776,6 @@ pub fn leak_case() -> Case {
             grey,
         ),
         (quad(Vec3::new(w, y0, 0.0), Vec3::Z * h, Vec3::Y * d), grey),
-        // The wall's top and ends, closing it.
-        (
-            quad(Vec3::new(0.0, 4.0, h), Vec3::Y * 0.02, Vec3::X * w),
-            grey,
-        ),
     ] {
         geometries.push(q);
         albedo.push(a);
@@ -746,8 +809,8 @@ pub fn leak_case() -> Case {
         ],
         sky: None,
         camera: Camera {
-            eye: Vec3::new(2.5, 7.6, 1.5),
-            target: Vec3::new(2.5, 4.0, 0.4),
+            eye: Vec3::new(1.2, 7.6, 1.5),
+            target: Vec3::new(3.0, 4.0, 0.5),
             vertical_fov_degrees: s.vertical_fov_degrees,
         },
         motion: Motion::Walk(1.0, 20.0),
