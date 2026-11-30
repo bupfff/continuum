@@ -959,7 +959,8 @@ impl App {
             .find(|f| f.is_srgb())
             .unwrap_or(caps.formats[0]);
         let config = wgpu::SurfaceConfiguration {
-            usage: if screenshot {
+            // Frames read back: `--screenshot`, `VIEWER_RECORD`.
+            usage: if screenshot || std::env::var_os("VIEWER_RECORD").is_some() {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
             } else {
                 wgpu::TextureUsages::RENDER_ATTACHMENT
