@@ -1799,6 +1799,28 @@ grid, made, updated and read on the GPU.
   first gathers are costed as two re-gathers; gathers stay under the frame
   period's cap, as pages do.
 
+**Parked after gate 2 (2026-11-30), on the field's moving frames.** Both
+gates passed bounce light and settling by wide margins (against Cycles:
+clay Sponza 33.99% → 10.87%, the room 5.79% → 2.44%, the field 2.59% →
+2.32%; settling 0.48–0.90× the pages' time) and failed on frames: the
+field's moving median 1.59× then 1.22× (bar 1.15×). `bounce_cells` stays
+opt-in. Levers left, measured where noted:
+- **The pages' sky in motion.** With the pages' bounce samples off,
+  `sky_later` turns on, and B's page bake in the field's motion took 2.67
+  ms against A's 1.87 (plus a sky pass): pages baked twice, guessed skies
+  shown in between. Keep `sky_later` off with cells, as with bounce light.
+- **The table's load.** The field fills 2^18 slots to about 42% (110k
+  cells): about two lookups a read miss their home slot. 2^19 slots took
+  its settled frame 1.21× → 1.16× in one side-by-side run (50 MB more).
+- **Cells in motion.** Frames over the cap leave cells the floor of 64 a
+  frame; 38–73% of pixels in the field's walk had no cell at their level.
+  Asks from every pixel without one (not one a request tile), or larger
+  cells while the camera moves, would fill views sooner.
+- **Fewer cells on curved surfaces.** The boulders' faces take variants
+  (1.4 corners a read with more than one); a coarser normal tolerance with
+  the rotational gradient doing the rest, or a curvature term in the
+  plane test.
+
 **Scope, in order.**
 - **M35:** bounce light from cells, Lambertian, static scenes, hardware
   rays. The pages' bounce samples are off when it is on.
