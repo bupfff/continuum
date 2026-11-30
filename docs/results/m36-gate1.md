@@ -45,3 +45,40 @@ of albedo 0.7): 0.0298 against 0.0317 at 32. Every number below is against
 - Quality elsewhere in development (third quartile on all surfaces, before
   the last two changes): the room 2.33–2.50%, clay Sponza 10.15–10.66%,
   the field 2.29–2.37% (A: 2.44%, 10.87%, 2.32% in M35 gate 2).
+
+## Rehearsal (2026-11-30): bounce light passes, settling fails; gate not run
+
+`M36G1_REHEARSE=1` (every scene, one motion pass), the configuration
+committed in 39e5d6f:
+
+| Scene | Settled frame A / B | Moving A / B | Settled A / B | Against Cycles A / B (means vs Cycles) | |
+|---|---|---|---|---|---|
+| leak | 5.57 / 5.67 ms (1.016×) | 7.65 / 7.71 ms (1.007×) | 1.23 / 1.58 s (median of three; **1.28×**) | 17.87% / **7.45%** (+10.42 points; B +3.6%) | 1 pass, 3 FAIL |
+| clay Sponza | 21.31 / 21.87 ms (1.026×) | 35.95 / 36.82 ms (1.024×) | 15.59 / 34.46 s (**2.21×**) | 10.79% / 10.53% (B +3.1%) | 2 pass, 3 FAIL |
+| field | 11.48 / 12.06 ms (**1.051×**) | 17.84 / 18.61 ms (1.043×) | 24.01 / 31.72 s (**1.32×**) | 2.29% / 2.27% | 2 pass, 3 FAIL |
+| room | 8.07 / 8.18 ms (1.014×) | 10.53 / 10.83 ms (1.029×) | 2.19 / 2.59 s (1.18×) | 2.50% / 2.31% | 2 pass, 3 pass |
+
+Criteria in the rehearsal: 1 pass, 2 pass, 3 FAIL. A missed bar means
+more development, not a gate run (CLAUDE.md); the gate was not run.
+
+**What costs the settling** (clay Sponza at 1280×720, `cells_dev`):
+
+| `cell_walls` parts on | Cells | Settled | A gather |
+|---|---|---|---|
+| none (A) | 40.3k | 25.2 s | about 10 µs |
+| openness only | 41.0k | 25.6 s | 12.5 µs (first gathers about 29 µs) |
+| + centred points | 44.6k | 26.5 s | — |
+| + hit cells at most a level past the gatherer's (first bounce only) | 76.6k | 41.8 s | about 24 µs |
+| the same, two levels | 56.4k | 35.1 s | — (leak scene 9.6–9.7%, mean +6.3%) |
+
+The clamp on hit cells is what brings the leak scene within 5% of Cycles,
+and it doubles Sponza's cells; no setting tried meets both bars. A first
+gather's third-quartile search compares each ray with all 192 (a list per
+quadrant would cut it to about 48).
+
+**Levers left:** cheaper first gathers (per-quadrant lists for the
+quartile); a hit cell finer only where the gathering cell's own light
+changes fast (its gradient, or its openness closing within the cell)
+instead of everywhere; or the leak scene's bar restated for doorway light
+(the thin wall itself is fixed: openness alone on a closed wall shows no
+leak).
