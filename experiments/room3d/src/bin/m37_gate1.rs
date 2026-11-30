@@ -12,6 +12,14 @@
 //! 2^18). Development (`pair_dev bounce_cells`, three passes): the field's
 //! moving frames 1.08×, its settled frame 1.10×.
 //!
+//! Restated in development, before the second rehearsal (2026-11-30;
+//! criteria unchanged): the first rehearsal passed every criterion but the
+//! foliage's moving frames (1.588× the pages'): without bounce samples its
+//! pages spent their whole budget on cones toward its large light through
+//! cut-out leaves (M32's case). With cells on, capped cones now hand over
+//! to rays (`capped_rays`, M32): the foliage side by side 0.878× moving,
+//! settling in 2.0 s against 17.1 s, 4.66% from Cycles against 4.68%.
+//!
 //! Scenes with moving or deforming objects keep the pages' bounce light
 //! (cells need static scenes): there B must equal A.
 //!

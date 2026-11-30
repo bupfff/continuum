@@ -1806,6 +1806,11 @@ impl InstancedRenderer {
                 bounce_hw && movable.is_empty() && moving_lights.is_empty() && stream.is_none();
             if o.bounce_cells {
                 o.indirect = false;
+                // Their pages spend no budget on bounce samples, all on
+                // cones: capped cones hand over to rays (M32), or cones
+                // through cut-out leaves fill moving frames (M37: the
+                // foliage 1.59× the pages' moving frames, 0.88× capped).
+                o.capped_rays = true;
             }
         }
         // Sky samples through the same structures (M5 gate 13), where they

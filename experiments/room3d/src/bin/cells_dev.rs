@@ -95,6 +95,19 @@ fn main() -> std::io::Result<()> {
         for f in 1..=n {
             let x = f as f32 / n as f32;
             let camera = case.camera_at(x * x * (3.0 - 2.0 * x));
+            if f % 20 == 0
+                && let Some(st) = r.stats()
+            {
+                println!(
+                    "  moving frame {f}: budget {} (cap {}) spent {}, pages {}, texels {}, bake {:.2} ms",
+                    st.budget,
+                    st.budget_cap,
+                    st.spent,
+                    st.pages_baked,
+                    st.texels_baked,
+                    st.gpu_bake_ms
+                );
+            }
             if f % 60 == 0
                 && let Some(st) = r.stats()
             {
