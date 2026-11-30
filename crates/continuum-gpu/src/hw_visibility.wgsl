@@ -2210,6 +2210,11 @@ var<workgroup> cell_turn: array<vec3<f32>, 64>;
 var<workgroup> cell_near: array<f32, 64>;
 var<workgroup> cell_more: array<vec3<f32>, 64>;
 var<workgroup> cell_turn_more: array<vec3<f32>, 64>;
+// A first gather's lobe sums (M27's): under each canonical lobe Σ f·(w L)
+// and Σ f·w, and cosine-weighted Σ w L and Σ w.
+var<workgroup> cell_lobe_l: array<vec4<f32>, 64>;
+var<workgroup> cell_lobe_w: array<vec4<f32>, 64>;
+var<workgroup> cell_lobe_c: array<vec2<f32>, 64>;
 // A first gather's grazing rays (up to 192 bins × 4): each one's distance
 // along its quadrant's axis (far for a miss) and its quadrant (4: not
 // grazing); each quadrant's rays, and the median distance found.
@@ -2348,6 +2353,10 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     // The hits' inverse distances, for their harmonic mean (no hit: none).
     var near = 0.0;
     var turn_more = vec3<f32>(0.0);
+    var lobe_l = vec4<f32>(0.0);
+    var lobe_w = vec4<f32>(0.0);
+    var lobe_c = vec2<f32>(0.0);
+    ind_dir_views(n);
     // How far it sees along its surface in its bucket's tangent directions
     // (+u, −u, +v, −v), first gather: the third quartile of its grazing
     // rays' distances along each, a miss as far (a wall across the surface
@@ -2386,19 +2395,39 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
                 cell_graze_d[gi] = along;
                 cell_graze_q[gi] = quad;
             }
-            if (hit.mesh == NONE) { continue; }
+            if (hit.mesh == NONE) {
+                // A miss sees the sky (the pages' direct light; in the
+                // lobes' sums as the pages' samples count it).
+                if (first && lobe_light()) {
+                    let fl = ind_lobe_f(dir, n);
+                    let sl = wb * ind_sky_lum(dir);
+                    lobe_l += fl * sl;
+                    lobe_w += fl * wb;
+                    lobe_c += vec2<f32>(sl, wb);
+                }
+                continue;
+            }
             any = 1.0;
             let cos_t = max(dot(dir, n), 0.1);
             let across = (dir - n * dot(dir, n)) / cos_t;
+            var got_direct = 0.0;
             if (first) {
                 let was = dot(cell_irradiance_of(sum), lum);
                 near += 1.0 / max(hit.distance, 1e-4);
                 far_gather(apex, dir, hit, wb, &sum, vec3<u32>(slot, b, q));
-                turn += (dot(cell_irradiance_of(sum), lum) - was) * across;
+                got_direct = dot(cell_irradiance_of(sum), lum) - was;
+                turn += got_direct * across;
             }
             let was_more = dot(more, lum);
             let held = cell_hit_more(apex, dir, hit, wb, &more, level, pixel_cell);
             turn_more += (dot(more, lum) - was_more) * across;
+            if (first && lobe_light()) {
+                let fl = ind_lobe_f(dir, n);
+                let got = got_direct + dot(more, lum) - was_more;
+                lobe_l += fl * got;
+                lobe_w += fl * wb;
+                lobe_c += vec2<f32>(got, wb);
+            }
             if (held < 0.0) {
                 lack += wb;
                 gen = 0.0;
@@ -2415,6 +2444,9 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     cell_turn[li] = turn;
     cell_near[li] = near;
     cell_turn_more[li] = turn_more;
+    cell_lobe_l[li] = lobe_l;
+    cell_lobe_w[li] = lobe_w;
+    cell_lobe_c[li] = lobe_c;
     workgroupBarrier();
     // Each quadrant's third quartile: the least distance with at least
     // three quarters of its rays at it or nearer (a wall across the surface
@@ -2441,6 +2473,9 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
                 for (var c = 0u; c < 5u; c++) { cell_partial[li * 5u + c] += cell_partial[(li + hh) * 5u + c]; }
                 cell_turn[li] += cell_turn[li + hh];
                 cell_near[li] += cell_near[li + hh];
+                cell_lobe_l[li] += cell_lobe_l[li + hh];
+                cell_lobe_w[li] += cell_lobe_w[li + hh];
+                cell_lobe_c[li] += cell_lobe_c[li + hh];
 
             }
             cell_more[li] += cell_more[li + hh];
@@ -2506,7 +2541,24 @@ fn hw_vc_cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
         // Shading's record: the light with the lights' radiances now (a
         // light's colour change needs a re-gather; static lights in M35).
         let e = cell_irradiance_of(ch) + cell_more[0];
-        cell_data[at + CELL_SHADE + 1u] = vec4<f32>(e, reach);
+        // Where the light comes from (M27's lobes), first gather; kept.
+        var dirv = vec2<u32>(pack2x16float(vec2<f32>(1.0)), pack2x16float(vec2<f32>(1.0)));
+        if (first) {
+            var d = vec4<f32>(1.0);
+            let cw = cell_lobe_c[0];
+            if (lobe_light() && cw.x > 0.0 && cw.y > 0.0) {
+                let mean = cw.x / cw.y;
+                for (var k = 0u; k < 4u; k++) {
+                    if (cell_lobe_w[0][k] > 0.0) { d[k] = clamp(cell_lobe_l[0][k] / cell_lobe_w[0][k] / mean, 0.0, 60000.0); }
+                }
+            }
+            dirv = vec2<u32>(pack2x16float(d.xy), pack2x16float(d.zw));
+        } else {
+            let old = cell_data[at + CELL_SHADE + 1u];
+            dirv = vec2<u32>(bitcast<u32>(old.z), bitcast<u32>(old.w));
+        }
+        let e_h = min(e, vec3<f32>(60000.0));
+        cell_data[at + CELL_SHADE + 1u] = vec4<f32>(bitcast<f32>(pack2x16float(e_h.xy)), bitcast<f32>(pack2x16float(vec2<f32>(e_h.z, min(reach, 60000.0)))), bitcast<f32>(dirv.x), bitcast<f32>(dirv.y));
         cell_data[at + CELL_SHADE + 2u] = vec4<f32>(bitcast<f32>(pack2x16float(g.xy)), bitcast<f32>(pack2x16float(vec2<f32>(g.z, max(held, 1.0)))), bitcast<f32>(sight.x), bitcast<f32>(sight.y));
         atomicAdd(&cell_keys[h + CELL_GATHERED], 1u);
         if (first) { atomicAdd(&cell_keys[h + CELL_FIRSTS], 1u); }

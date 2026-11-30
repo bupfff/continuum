@@ -16,7 +16,8 @@
 //! world-space cache at startup and moves objects through it.
 //!
 //! Command line, all optional: a `.glb`/`.gltf` path (or `--gltf file`) or
-//! `--scene showcase|room|field` (`--boulders N`); `--no-bounce`, `--no-aa`,
+//! `--scene showcase|room|field` (`--boulders N`); `--no-bounce`, `--cells`
+//! (bounce light from world-space cells: every bounce), `--no-aa`,
 //! `--sky`, `--scale N` (render at 1/N of the window), `--no-vsync` (vsync
 //! is on, but off with `--frames` unless `--vsync`),
 //! `--exposure K`, `--no-cache` (a mask cone per pixel every frame),
@@ -570,6 +571,9 @@ struct Ui {
 #[derive(Clone, PartialEq)]
 struct Settings {
     bounce: bool,
+    /// Bounce light from world-space cells (`CacheOptions::bounce_cells`,
+    /// experimental): every bounce, for static scenes with hardware rays.
+    cells: bool,
     anti_aliasing: bool,
     lighting: Lighting,
     scale: u32,
@@ -580,9 +584,10 @@ struct Settings {
 
 impl Settings {
     /// The settings a renderer is built with.
-    fn build_key(&self) -> (bool, bool, Lighting, u32) {
+    fn build_key(&self) -> (bool, bool, bool, Lighting, u32) {
         (
             self.bounce,
+            self.cells,
             self.anti_aliasing,
             self.lighting.clone(),
             self.scale,
@@ -760,7 +765,7 @@ struct App {
     /// Boulders for the field's button.
     boulders: usize,
     /// The settings the renderer was built with.
-    built: (bool, bool, Lighting, u32),
+    built: (bool, bool, bool, Lighting, u32),
     /// Whether `--scale` was given (else Retina displays render at half).
     scale_given: bool,
     /// `--screenshot`: the last frame's image, written as a PNG.
@@ -878,6 +883,7 @@ impl App {
                 // 9 ms a frame, 42 ms re-baking it in every frame).
                 cache_options: continuum_gpu::CacheOptions {
                     sky_lag: true,
+                    bounce_cells: settings.bounce && settings.cells,
                     ..Default::default()
                 },
                 anti_aliasing: settings.anti_aliasing,
@@ -1097,6 +1103,13 @@ impl App {
                                 }
                             });
                             ui.checkbox(&mut s.bounce, "Bounce light");
+                            ui.add_enabled(
+                                s.bounce,
+                                egui::Checkbox::new(
+                                    &mut s.cells,
+                                    "  every bounce (world-space cells)",
+                                ),
+                            );
                             ui.checkbox(&mut s.anti_aliasing, "Anti-aliasing");
                             egui::ComboBox::from_label("Render scale")
                                 .selected_text(format!("1/{}", s.scale))
@@ -1768,6 +1781,7 @@ fn main() {
     }
     let settings = Settings {
         bounce: !has("--no-bounce") && (has("--bounce") || world.bounce_by_default()),
+        cells: has("--cells"),
         anti_aliasing: !has("--no-aa"),
         lighting: if world.custom_environment.is_some() {
             Lighting::Custom

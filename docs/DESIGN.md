@@ -1830,7 +1830,10 @@ are kept) would restore it.
 **Scope, in order.**
 - **M35:** bounce light from cells, Lambertian, static scenes, hardware
   rays. The pages' bounce samples are off when it is on.
-- **Then:** rough reflections' lobes (M27) from cells; movers and
+- **Then:** rough reflections' lobes (M27) from cells (done 2026-11-30:
+  each cell's first gather keeps the four canonical lobes' ratios in its
+  record, its light and hits' distance as half floats; textured Sponza
+  24.07% → 20.78% from Cycles with cells, the pages' 20.74%); movers and
   deformers (cells in their regions re-gather); eviction; the sky from
   cells where its pages cost most.
 - **Then the risks:** light leaking through thin walls (visibility-aware

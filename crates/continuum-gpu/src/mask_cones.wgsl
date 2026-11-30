@@ -2936,6 +2936,26 @@ fn cell_variant(key: vec3<u32>, v: u32) -> vec3<u32> {
     return vec3<u32>(key.xy, key.z | (v << 30u));
 }
 
+// The shading record's second word, as half floats: the light (r, g; b),
+// the hits' harmonic mean distance (y's second half), and where the light
+// comes from (M27's four canonical rough lobes' means over the
+// cosine-weighted mean; z, w).
+fn cell_rec_e(er: vec4<f32>) -> vec3<f32> {
+    return vec3<f32>(unpack2x16float(bitcast<u32>(er.x)), unpack2x16float(bitcast<u32>(er.y)).x);
+}
+
+fn cell_rec_reach(er: vec4<f32>) -> f32 {
+    return unpack2x16float(bitcast<u32>(er.y)).y;
+}
+
+fn cell_rec_dir(er: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16float(bitcast<u32>(er.z)), unpack2x16float(bitcast<u32>(er.w)));
+}
+
+// The lobes' ratios the last cell read found (1 where none), for shading's
+// rough reflections (M27's `lobe_light`, from the cells).
+var<private> cell_dir_out: vec4<f32> = vec4<f32>(1.0);
+
 // The shading record's third word: the gradient (x, y; z), the bounces held
 // (y's second half; 0 until gathered) and how far the cell saw along its
 // surface in its bucket's tangent directions (+u, −u; +v, −v), as half
@@ -3112,6 +3132,8 @@ struct CellLight {
     cover: f32,
     // The fewest bounces the cells that served hold.
     held: f32,
+    // Their lobes' ratios, weighted as their light.
+    dir: vec4<f32>,
 };
 
 // One cell's share of a read, from its info and record (`CELL_INFO`
@@ -3123,9 +3145,10 @@ fn cell_add_record(out: ptr<function, CellLight>, info: vec4<f32>, pn: vec4<f32>
     let w = tw * agree * cell_open(gh, info, c, bucket, s, p);
     if (w <= 0.0) { return; }
     let turn = clamp(1.0 + dot(cell_turned(gh), n - pn.xyz), 0.0, 2.0);
-    (*out).e += (w * turn) * er.xyz;
+    (*out).e += (w * turn) * cell_rec_e(er);
+    (*out).dir += w * cell_rec_dir(er);
     (*out).weight += w;
-    (*out).reach = min((*out).reach, er.w);
+    (*out).reach = min((*out).reach, cell_rec_reach(er));
     (*out).own = (*out).own || own;
     (*out).cover += tw;
     (*out).held = min((*out).held, held);
@@ -3137,7 +3160,7 @@ fn cell_add_light(out: ptr<function, CellLight>, slot: u32, c: vec3<i32>, bucket
 }
 
 fn cell_read_light(p: vec3<f32>, n: vec3<f32>, level: u32) -> CellLight {
-    var out = CellLight(vec3<f32>(0.0), 0.0, 1e30, false, 0.0, 15.0);
+    var out = CellLight(vec3<f32>(0.0), 0.0, 1e30, false, 0.0, 15.0, vec4<f32>(0.0));
     let s = cell_size(level);
     let bucket = cell_bucket(n);
     let g = p / s - vec3<f32>(0.5);
@@ -3183,7 +3206,10 @@ fn cell_read_light(p: vec3<f32>, n: vec3<f32>, level: u32) -> CellLight {
             }
         }
     }
-    if (out.weight > 0.0) { out.e /= out.weight; }
+    if (out.weight > 0.0) {
+        out.e /= out.weight;
+        out.dir /= out.weight;
+    }
     return out;
 }
 
@@ -3220,7 +3246,7 @@ fn cell_probe(p: vec3<f32>, n: vec3<f32>, level: u32) -> f32 {
         let gh = cell_data[at + 2u];
         if (cell_held(gh) >= 1.0 && dot(pn.xyz, n) >= 0.5 && abs(dot(p, pn.xyz) - pn.w) <= 0.5 * s
             && cell_open(gh, cell_data[slot * CELL_WORDS + CELL_INFO], c, bucket, s, p) > 0.5) {
-            return cell_data[at + 1u].w;
+            return cell_rec_reach(cell_data[at + 1u]);
         }
     }
     return -1.0;
@@ -3246,7 +3272,9 @@ fn cell_own_light(p: vec3<f32>, n: vec3<f32>, level: u32) -> vec4<f32> {
         if (cell_held(gh) >= 1.0 && dot(pn.xyz, n) >= 0.5 && abs(dot(p, pn.xyz) - pn.w) <= 0.5 * s
             && cell_open(gh, cell_data[slot * CELL_WORDS + CELL_INFO], c, bucket, s, p) > 0.5) {
             let turn = clamp(1.0 + dot(cell_turned(gh), n - pn.xyz), 0.0, 2.0);
-            return vec4<f32>(turn * cell_data[at + 1u].xyz, 1.0);
+            let er = cell_data[at + 1u];
+            cell_dir_out = cell_rec_dir(er);
+            return vec4<f32>(turn * cell_rec_e(er), 1.0);
         }
     }
     return vec4<f32>(0.0);
@@ -3254,6 +3282,7 @@ fn cell_own_light(p: vec3<f32>, n: vec3<f32>, level: u32) -> vec4<f32> {
 
 fn cell_light(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {
     let level = cell_level(d);
+    cell_dir_out = vec4<f32>(1.0);
     // Anti-aliasing's extra samples at silhouettes: the cell holding the
     // point alone (one lookup; the pixel's own sample reads the eight).
     if (aa_sample_shading) {
@@ -3289,8 +3318,15 @@ fn cell_light(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<
     if (!r.own && ask) { cell_ask(p, n, fine, mesh); }
     // Finer cells serving the point stand alone (their light is normalised
     // by their weight); none, its own level's.
-    if (r.weight > 0.05) { return r.e; }
-    if (fine < level) { return cell_read_light(p, n, level).e; }
+    if (r.weight > 0.05) {
+        cell_dir_out = r.dir;
+        return r.e;
+    }
+    if (fine < level) {
+        let b = cell_read_light(p, n, level);
+        if (b.weight > 0.0) { cell_dir_out = b.dir; }
+        return b.e;
+    }
     return vec3<f32>(0.0);
 }
 
@@ -5742,6 +5778,22 @@ fn ind_dir_views(n: vec3<f32>) {
     ind_views[3] = n * LOBE_NV + frame[1] * sin_v;
 }
 
+// The four canonical lobes' BRDFs toward `dir` (about normal `n`; the views
+// `ind_dir_views` set).
+fn ind_lobe_f(dir: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let a = LOBE_ROUGH * LOBE_ROUGH;
+    let nl = dot(dir, n);
+    let vis = smith_visibility(LOBE_NV, max(nl, 1e-4), a);
+    var f = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let v = ind_views[k];
+        let h = normalize(v + dir);
+        let vh = max(dot(v, h), 0.0);
+        f[k] = ggx_d(max(dot(n, h), 0.0), a) * vis * (0.04 + 0.96 * pow(1.0 - vh, 5.0));
+    }
+    return f;
+}
+
 fn ind_dir_add(dir: vec3<f32>, n: vec3<f32>, w: f32, lum: f32) {
     let a = LOBE_ROUGH * LOBE_ROUGH;
     let nl = dot(dir, n);
@@ -7018,8 +7070,11 @@ fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {
         // Cycles' lobe did, its floor (under the roof's opening) twice. A
         // radiance linear in direction (A + B·ω, fitted to the rays) went
         // negative under such openings: 22.97% → 22.29% from Cycles only.
-        if (rough > 0.0 && lobe_light() && f.found && vc.indirect.y == 1u) {
-            let d = indirect_dir(f.slot, f.r);
+        let page_lobes = f.found && vc.indirect.y == 1u;
+        if (rough > 0.0 && lobe_light() && (page_lobes || cells_on())) {
+            // From the pages' bounce samples, or the cells (M35).
+            var d = cell_dir_out;
+            if (page_lobes) { d = indirect_dir(f.slot, f.r); }
             // The mirror direction's lean in the samples' frame (taken from
             // the mapped normal; the samples' is the surface's without the
             // map), its four canonical lobes' ratios weighted by cos² of
