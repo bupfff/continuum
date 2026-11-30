@@ -3341,6 +3341,14 @@ fn cell_light(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<
     return vec3<f32>(0.0);
 }
 
+// Bounce light from the world-space cells (M35) for shading: the hardware
+// module replaces this stub's body with `cell_light` (cells need hardware
+// rays); the compute module keeps it, so its entries never reach the cells'
+// two bindings (`vc_shade` is at Metal's 29 buffers a stage).
+fn cell_bounce(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+
 // Fog (M18): the extinction at height `z` of a layer with extinction
 // `sigma` at 0 falling off by `k` per unit, none above `top`.
 fn fog_density(z: f32, sigma: f32, k: f32, top: f32) -> f32 {
@@ -7032,7 +7040,7 @@ fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {
     var bounce = vec3<f32>(0.0);
     // Bounce light from the world-space cells (M35), the pages' samples off.
     if (cells_on()) {
-        bounce = cell_light(surface, hit.normal, length(surface - camera.eye.xyz), hit.mesh, sample);
+        bounce = cell_bounce(surface, hit.normal, length(surface - camera.eye.xyz), hit.mesh, sample);
         e += bounce;
     }
     if (f.found && vc.indirect.y == 1u) {

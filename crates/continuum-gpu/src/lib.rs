@@ -1004,7 +1004,7 @@ pub(crate) const VC_FILL_BINDINGS: &[u32] = &[
 ];
 pub(crate) const VC_SHADE_BINDINGS: &[u32] = &[
     79, 0, 2, 3, 6, 7, 8, 9, 10, 23, 24, 25, 26, 30, 31, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52,
-    55, 56, 57, 58, 62, 73, 76, 119, 120,
+    55, 56, 57, 58, 62, 73, 76,
 ];
 /// `hw_vc_shade`: `vc_shade` with its reflection rays through ray queries:
 /// no compute hierarchy (9, 10, 25, 26), the acceleration structure (32).
@@ -1021,7 +1021,7 @@ pub(crate) const HW_VC_SHADE_EDGES_BINDINGS: &[u32] = &[
 /// pixels.
 pub(crate) const VC_SHADE_EDGES_BINDINGS: &[u32] = &[
     79, 0, 2, 3, 6, 7, 8, 9, 10, 23, 24, 25, 26, 30, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55,
-    56, 57, 58, 62, 73, 76, 81, 119, 120,
+    56, 57, 58, 62, 73, 76, 81,
 ];
 /// Bounce light's samples through hardware ray queries (M14 gate 10): no
 /// compute hierarchy (0, 9, 10, 25, 26), the acceleration structure (32).
@@ -1096,7 +1096,7 @@ pub(crate) const VC_LEDGER_BINDINGS: &[u32] =
 /// visibility (the scene's hierarchies instead of a visibility buffer).
 pub(crate) const VC_SHADE_CONES_BINDINGS: &[u32] = &[
     0, 2, 3, 5, 6, 7, 8, 9, 10, 23, 24, 25, 26, 29, 30, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55,
-    56, 57, 58, 62, 73, 76, 79, 119, 120,
+    56, 57, 58, 62, 73, 76, 79,
 ];
 /// The compute `visibility` pass's bindings, for other modules.
 pub(crate) const COMPUTE_VISIBILITY_BINDINGS: &[u32] = VISIBILITY_BINDINGS;
@@ -1333,6 +1333,15 @@ impl MaskConeKernel {
         let kernel = self.source.replacen(
             compute,
             "fn shading_hit(p: vec3<f32>, dir: vec3<f32>) -> Hit {\n    return hit_from(hw_trace_from(p, dir), dir);\n}",
+            1,
+        );
+        // Bounce light from the world-space cells (M35): here only (the
+        // compute module has no room for their bindings).
+        let stub = "fn cell_bounce(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}";
+        assert!(kernel.contains(stub), "cell_bounce not found");
+        let kernel = kernel.replacen(
+            stub,
+            "fn cell_bounce(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {\n    return cell_light(p, n, d, mesh, ask);\n}",
             1,
         );
         format!(
