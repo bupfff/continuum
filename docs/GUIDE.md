@@ -51,8 +51,14 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 
 - **Moving objects.** Instances listed in `RendererOptions::movable` move
   rigidly (`Renderer::set_transform`; they keep their scale). The cache
-  re-bakes, within the frame, exactly what a move can change and never
-  shows stale light (M9 gate 1). With a sky, experimental: sky light near
+  re-bakes exactly what a move can change (M9 gate 1), within the time
+  the frame allows (M38): pages in view past it keep their light a few
+  frames, deferred, and those out of view re-bake once nothing moves.
+  After an edit the image comes within 1% of a fresh renderer's in
+  0.001–0.12× of a cold start's time for most edits (moving a plant or a
+  light, adding one, recolouring), 0.34–0.70× where the change spreads
+  through bounce light (a crate moved in a room lit by bounce light, a
+  door opened, a wall or curtain deleted; M38 gate 1). With a sky, experimental: sky light near
   movers stays within ε of a re-bake, but nearly every page in view
   re-bakes its sky while objects move, about 4× the frame time in a dense
   field (M9 gate 3). Movers' own pages show a guessed sky (as fallback)

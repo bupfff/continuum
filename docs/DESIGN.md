@@ -2339,26 +2339,27 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-04, after the safety nets; v0.3.2 + M35–M37).**
-History lives in git and `docs/results/`. The direction changed: read
-§3.9 first.
-- **Now:** proving the architecture for two uses (§3.9): lighting in
-  editors without baking, and simulation or synthetic data with a stated
-  error. Safety nets done (`docs/results/safety-nets.md`): binding lists
-  from naga, Metal-limit and pipeline tests, `smoke` (run it after any
-  shader or binding change), `noise` (A/A ratios per scene).
-- **Next:** (1) P1, the editing benchmark; (2) P2, an error model with
-  bounce light; (3) P3, the stress suite.
-- **Pitfalls:** settling from one cold start is noise: the same renderer
-  against itself reached 1.58× (field), 1.39× (clay Sponza; M37 G1's
-  1.288× miss lies inside it), 1.27× (room), and one side of a pair settles
-  up to 15% faster in small scenes: take the median of five or more starts
-  with sides swapped. The foliage's moving median varies 0.62–1.56× (more
-  passes). Store whole `vec4`s into storage. The leak scene's reference
-  needs 32 bounces. A GPU hang logs the user out: try dispatch-lengthening
-  changes alone and short first. The user runs `dist/Continuum
-  Viewer.app`: rebuild it after viewer changes. `cargo fmt --all` and
-  clippy (`-D warnings`) before pushing.
+**Start here (updated 2026-12-05, after M38 gate 1; v0.3.2 + M35–M38).**
+History lives in git and `docs/results/`. Read §3.9 first.
+- **Now:** proving the architecture for editor lighting and simulation
+  (§3.9). P1's editing benchmark ran (`m38_gate1`, 22 min): **failed**,
+  six of nine edits pass (local 0.001–0.062× a cold start, large
+  0.12–0.70×, exact). E1 (crate) 0.34× and E8 (curtain) 0.39× against
+  0.25×: their change spreads through bounce light, so nearly every page
+  in view is gathered again. E2 settled 0.69% in one start (bar 0.5%);
+  E8's worst frame 104.6 ms (Sponza renders at 50–65 ms alone).
+- **Next** (the user, 2026-12-05: gate as committed, then move on):
+  (1) P2, an error model with bounce light; (2) M38 gate 2's levers
+  (`m38-gate1.md`): propagate changes in light instead of re-gathering,
+  retry second bounces only where a hit changed, E2's order dependence, a
+  100 ms frame ceiling; (3) P3, the stress suite.
+- **Pitfalls:** one cold start's settling is noise (A/A up to 1.58×): take
+  medians of five or more. Debug counters in `mover_stats` must not reuse
+  indices another scene's path reads (sky stats in Sponza). rustfmt can
+  need two passes after deleting a block. Store whole `vec4`s into
+  storage. A GPU hang logs the user out: short isolated runs first.
+  `cargo fmt --all` and clippy (`-D warnings`) before pushing; `smoke`
+  after shader or binding changes.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.
