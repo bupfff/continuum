@@ -564,6 +564,14 @@ impl Renderer {
         self.inner.cache_log()
     }
 
+    /// Diagnostics: every page resident in the lighting cache with channel
+    /// `channel` of its texels (one per light, then the sky's). Waits for
+    /// the GPU; empty without a cache.
+    #[doc(hidden)]
+    pub fn read_cache_pages(&self, channel: u32) -> Vec<crate::CachePage> {
+        self.inner.read_cache_pages(channel)
+    }
+
     /// Diagnostics: the cache's page table, the CPU's against the GPU's
     /// (entries held, entries that differ, a few of those).
     #[doc(hidden)]
@@ -599,6 +607,8 @@ impl Renderer {
                 s.requests == 0
                     && s.pages_baked == 0
                     && s.rebaked_pages == 0
+                    && s.ledger_pages == 0
+                    && s.ledger_invalidated == 0
                     && s.sky_rebaked == 0
                     && s.indirect_samples == 0
                     && s.cells_made == 0
@@ -666,6 +676,21 @@ impl Renderer {
     #[doc(hidden)]
     pub fn verify_cache(&mut self) -> crate::CacheCheck {
         self.inner.verify_cache()
+    }
+
+    /// Diagnostics (M22): re-bakes every resident page's bounce samples in
+    /// place and compares them with what was held; restores the cache
+    /// afterwards.
+    #[doc(hidden)]
+    pub fn verify_bounce(&mut self, epsilon: f32) -> crate::BounceCheck {
+        self.inner.verify_bounce(epsilon)
+    }
+
+    /// Diagnostics (M38): [`Self::verify_bounce`] without restoring: every
+    /// resident page's bounce samples stay re-baked.
+    #[doc(hidden)]
+    pub fn rebake_bounce(&mut self, epsilon: f32) -> crate::BounceCheck {
+        self.inner.rebake_bounce(epsilon)
     }
 
     /// Diagnostics (M9 gate 2): re-bakes every page the cache may show and

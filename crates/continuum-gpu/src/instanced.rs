@@ -3792,11 +3792,19 @@ impl InstancedRenderer {
                 .expect("GPU poll failed");
         }
         let after = cache.state.read_buffer(device, 73);
+        // (A buffer the re-bake grew is not restored.)
+        let queue = &self.queue;
+        let put = |binding: u32, data: &[u8]| {
+            let target = cache.state.buffer(binding);
+            if target.size() == data.len() as u64 {
+                queue.write_buffer(target, 0, data);
+            }
+        };
         if restore {
-            self.queue.write_buffer(cache.state.buffer(73), 0, &before);
-            self.queue.write_buffer(cache.state.buffer(61), 0, &info);
+            put(73, &before);
+            put(61, &info);
         }
-        self.queue.write_buffer(cache.state.buffer(40), 0, &used);
+        put(40, &used);
         let (b, a): (&[u32], &[u32]) =
             (bytemuck::cast_slice(&before), bytemuck::cast_slice(&after));
         let info: &[u32] = bytemuck::cast_slice(&info);
@@ -3891,7 +3899,10 @@ impl InstancedRenderer {
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("GPU poll failed");
         }
-        self.queue.write_buffer(cache.state.buffer(40), 0, &used);
+        // (Not if the re-bake resized it.)
+        if cache.state.buffer(40).size() == used.len() as u64 {
+            self.queue.write_buffer(cache.state.buffer(40), 0, &used);
+        }
         let after = cache.state.read_buffer(device, 37);
         let (before, after): (&[f32], &[f32]) =
             (bytemuck::cast_slice(&before), bytemuck::cast_slice(&after));

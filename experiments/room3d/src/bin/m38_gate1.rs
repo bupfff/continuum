@@ -17,6 +17,10 @@
 //! - **Sponza** (sun and sky; a potted plant and a curtain movable): E7 move
 //!   the plant 1 m; E8 delete the curtain; E9 recolour the sun.
 //!
+//! Before each edit the settled scene renders 16 more frames, untimed
+//! (added in development: the renderer sat idle while the last edit's cold
+//! run ran).
+//!
 //! Per edit, the **reference** is a fresh renderer built in the edited state
 //! (the same movers and moving lights) and settled. **t_edit**: the frames'
 //! time from the edit until the image is within 1% of the reference
@@ -60,6 +64,8 @@ const SETTLE_S: f64 = 60.0;
 const FRAME_MS: f64 = 100.0;
 /// References and the sessions' first settling (not criteria).
 const REFERENCE_CAP_S: f64 = 180.0;
+/// Settled frames rendered before each edit (untimed).
+const WARM_FRAMES: usize = 16;
 
 /// One trace: frames from an edit (or from cold) until settled.
 #[derive(Clone, Copy, Debug, Default)]
@@ -100,14 +106,47 @@ fn trace(
         if times.is_empty() {
             edit(r);
         }
-        r.render(camera, view);
+        // Development: `M38_PROFILE=1,3` profiles the frames listed (1 the
+        // edit's; each pass submitted and waited for alone; not timed as
+        // the gate times).
+        let profiled = std::env::var("M38_PROFILE").is_ok_and(|v| {
+            v.split(',')
+                .any(|f| f.trim().parse::<usize>().ok() == Some(times.len() + 1))
+        });
+        if profiled {
+            let p = r.render_profiled(camera, view);
+            eprintln!(
+                "  frame {}: bake {:?} visibility {:?} shading {:?} readback {:?} planning {:?}; bake passes {:?}",
+                times.len() + 1,
+                p.bake,
+                p.visibility,
+                p.shading,
+                p.readback,
+                p.planning,
+                p.bake_passes
+                    .iter()
+                    .filter(|b| !b.0.is_empty())
+                    .collect::<Vec<_>>()
+            );
+        } else {
+            r.render(camera, view);
+        }
         r.wait();
         guard(t, "edit");
         *frames += 1;
         times.push(t.elapsed().as_secs_f64());
         // (Not `read_colors`: it drains the frames in flight, whose page
         // requests are then lost.)
-        errors.push(clamped_rmse(&r.peek_colors(), reference));
+        let colors = r.peek_colors();
+        errors.push(clamped_rmse(&colors, reference));
+        // Development: `M38_SAVE_AT=10,20` saves the frames listed after the
+        // edit (with `M38_SAVE`).
+        if std::env::var("M38_SAVE_AT").is_ok_and(|v| {
+            v.split(',')
+                .any(|f| f.trim().parse::<usize>().ok() == Some(times.len()))
+        }) {
+            save_dev(&colors, "at", &format!("frame {}", times.len()));
+        }
         let reported = r.stats().map_or(0, |s| s.frame as usize);
         if reported >= first + 32 && r.is_settled(32) {
             // The quiet run is the 32 reported frames up to the latest:
@@ -146,12 +185,12 @@ fn trace(
     // its time, error and the cache's work.
     if std::env::var_os("M38_TRACE").is_some() {
         eprintln!(
-            "    frame ms err% | baked rebaked ledger pages | texels | bounce | requests moved"
+            "    frame ms err% | baked rebaked ledger pages | texels | bounce | requests moved | invalid missed sky | candidates visible | deferred stale skylisted | budget spent skysamples | gpu bake render"
         );
         for (k, (ms, e)) in times.iter().zip(&errors).enumerate() {
             let s = log.get(from + k).copied().unwrap_or_default();
             eprintln!(
-                "    {:4} {:6.2} {:7.3} | {} {} {} | {} | {} | {} {}",
+                "    {:4} {:6.2} {:7.3} | {} {} {} | {} | {} | {} {} | {} {} {} | {} {} | {} {} {} | {} {} {} | {:.1} {:.1}",
                 k + 1,
                 ms * 1e3,
                 e * 100.0,
@@ -161,7 +200,20 @@ fn trace(
                 s.texels_baked + s.rebaked_texels + s.ledger_texels,
                 s.indirect_samples,
                 s.requests,
-                s.moved
+                s.moved,
+                s.invalidated,
+                s.missed,
+                s.sky_rebaked,
+                s.candidates,
+                s.visible_pages,
+                s.deferred,
+                s.stale_pass as u8,
+                s.sky_listed,
+                s.budget,
+                s.spent,
+                s.sky_samples,
+                s.gpu_bake_ms,
+                s.gpu_render_ms
             );
         }
     }
@@ -190,12 +242,138 @@ fn save_dev(image: &[[f32; 3]], session: &str, label: &str) {
         let lum = |c: &[f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let mean = image.iter().map(lum).sum::<f32>() / image.len() as f32;
         let name = format!("{session} {label}.png").replace([' ', ','], "_");
+        // Raw linear floats beside it, for difference maps.
+        let raw: Vec<u8> = image
+            .iter()
+            .flat_map(|c| c.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        let _ = std::fs::write(Path::new(&dir).join(name.replace(".png", ".f32")), raw);
         save(
             image,
             (W, H),
             0.18 / mean.max(1e-6),
             &Path::new(&dir).join(name),
         );
+    }
+}
+
+/// Development (`M38_VERIFY`): the edited renderer's resident pages
+/// against a cold start's, channel `ch`: pages held by one alone (by mip),
+/// and pages both hold whose texels differ.
+fn compare_pages(ch: usize, edit: &[continuum_gpu::CachePage], cold: &[continuum_gpu::CachePage]) {
+    use std::collections::{BTreeMap, HashMap};
+    let key = |p: &continuum_gpu::CachePage| (p.object, p.chart, p.mip, p.page);
+    let e: HashMap<_, _> = edit.iter().map(|p| (key(p), p)).collect();
+    let c: HashMap<_, _> = cold.iter().map(|p| (key(p), p)).collect();
+    let mut only_edit = BTreeMap::<u32, usize>::new();
+    let mut only_cold = BTreeMap::<u32, usize>::new();
+    let (mut both, mut differ, mut largest, mut hidden) = (0, 0, 0f32, 0);
+    // Pages marked differently, by (object, shown, sky baked) in the edit.
+    let mut marked = BTreeMap::<(u32, bool, bool), usize>::new();
+    let mut some = Vec::new();
+    for (k, p) in &e {
+        match c.get(k) {
+            None => *only_edit.entry(p.mip).or_default() += 1,
+            Some(q) => {
+                both += 1;
+                if p.shown != q.shown {
+                    hidden += 1;
+                }
+                if (p.shown, p.sky_baked) != (q.shown, q.sky_baked) {
+                    *marked
+                        .entry((p.object, p.shown, p.sky_baked))
+                        .or_insert(0usize) += 1;
+                }
+                let d = p
+                    .texels
+                    .iter()
+                    .zip(&q.texels)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0f32, f32::max);
+                if d > 1e-3 {
+                    differ += 1;
+                    some.push((*k, d, p.shown));
+                }
+                largest = largest.max(d);
+            }
+        }
+    }
+    some.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if ch == u32::MAX as usize {
+        // Bounce samples: differing pages by object, and the largest few by
+        // channel (9 samples × 5 channels × rgb).
+        let mut by_object = BTreeMap::<u32, usize>::new();
+        for (k, _, _) in &some {
+            *by_object.entry(k.0).or_default() += 1;
+        }
+        let mut top: Vec<_> = by_object.into_iter().collect();
+        top.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+        top.truncate(16);
+        eprintln!("  bounce differing pages by object: {top:?}");
+        // Pages both hold, by (visible in the edit, in the cold, samples in
+        // the edit, in the cold): how many, how many differ.
+        let mut kinds = BTreeMap::<(bool, bool, bool, bool), (usize, usize, usize)>::new();
+        let held = |p: &continuum_gpu::CachePage| p.texels.iter().any(|&v| v != 0.0);
+        for (k, p) in &e {
+            if let Some(q) = c.get(k) {
+                let diff = |dir: bool| {
+                    p.texels
+                        .iter()
+                        .zip(&q.texels)
+                        .enumerate()
+                        .filter(|(i, _)| ((i / 3) % 6 == 5) == dir)
+                        .map(|(_, (a, b))| (a - b).abs())
+                        .fold(0f32, f32::max)
+                };
+                let n = kinds
+                    .entry((p.visible, q.visible, held(p), held(q)))
+                    .or_default();
+                n.0 += 1;
+                n.1 += (diff(false) > 1e-3) as usize;
+                n.2 += (diff(true) > 1e-3) as usize;
+            }
+        }
+        eprintln!(
+            "  bounce pages (visible edit, cold, samples edit, cold): (held, values differ, estimate differs) {kinds:?}"
+        );
+        for (k, d, _) in some.iter().take(4) {
+            let (a, b) = (&e[k].texels, &c[k].texels);
+            let mut per = [0f32; 6];
+            for i in 0..a.len() {
+                let chn = (i / 3) % 6;
+                per[chn] = per[chn].max((a[i] - b[i]).abs());
+            }
+            let sample = |v: &[f32], s: usize| -> Vec<f32> {
+                (0..6).map(|chn| v[(s * 6 + chn) * 3 + 1]).collect()
+            };
+            eprintln!(
+                "  {k:?} differs {d:.4}: per channel {per:?}; sample 0 edit {:?} cold {:?}; sample 4 edit {:?} cold {:?}",
+                sample(a, 0),
+                sample(b, 0),
+                sample(a, 4),
+                sample(b, 4)
+            );
+        }
+    }
+    some.truncate(12);
+    let mut cold_keys = Vec::new();
+    for (k, p) in &c {
+        if !e.contains_key(k) {
+            *only_cold.entry(p.mip).or_default() += 1;
+            cold_keys.push((*k, p.visible));
+        }
+    }
+    cold_keys.sort();
+    if ch == 0 {
+        eprintln!("  only cold: {cold_keys:?}");
+    }
+    eprintln!(
+        "  pages ch {ch}: edit {} cold {}; both {both} ({differ} differ > 1e-3, largest {largest:.4}, {hidden} shown differently); only edit by mip {only_edit:?}; only cold by mip {only_cold:?}; e.g. {some:?}",
+        e.len(),
+        c.len()
+    );
+    if ch == 0 {
+        eprintln!("  marked differently in the edit (object, shown, sky baked): {marked:?}");
     }
 }
 
@@ -222,6 +400,16 @@ fn main() {
         ("leak, lights", Box::new(edits::leak_lights), 5),
         ("sponza", Box::new(move || edits::sponza(&assets)), 3),
     ];
+    // Development: `M38_ONLY=round` runs Sponza's plant moved and back.
+    let mut builds = builds;
+    if only.as_deref() == Some("round") {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("out/assets");
+        builds = vec![(
+            "round trip",
+            Box::new(move || edits::sponza_round_trip(&assets)),
+            1,
+        )];
+    }
     let sessions: Vec<(Session, usize)> = builds
         .into_iter()
         .filter(|(name, _, _)| only.as_ref().is_none_or(|o| name.contains(o.as_str())))
@@ -236,6 +424,15 @@ fn main() {
             .collect::<Vec<_>>()
             .join(", ")
     );
+    // Development (disclosed if used): `M38_STEPS=<n>`: each session's
+    // first n edits.
+    let steps: Option<usize> = std::env::var("M38_STEPS").ok().and_then(|v| v.parse().ok());
+    let mut sessions = sessions;
+    if let Some(n) = steps {
+        for (s, _) in &mut sessions {
+            s.steps.truncate(n);
+        }
+    }
     let mut rows: Vec<Row> = Vec::new();
     for (session, starts) in &sessions {
         // The references: each edit's state, fresh and settled.
@@ -274,6 +471,15 @@ fn main() {
             );
             for (k, step) in session.steps.iter().enumerate() {
                 let (state, reference) = &states[k];
+                // The settled scene's frames before the edit, untimed: the
+                // renderer sat idle while the last edit's cold run ran, and
+                // its first frame after took 2.2× a settled one with nothing
+                // to bake (129 ms in Sponza).
+                for _ in 0..WARM_FRAMES {
+                    r.render(camera, &view);
+                    r.wait();
+                    frames += 1;
+                }
                 let edit = trace(
                     &mut r,
                     &mut frames,
@@ -283,20 +489,136 @@ fn main() {
                     SETTLE_S,
                     |r| step.edit.make(r, &session.case),
                 );
+                if start == 0 {
+                    save_dev(
+                        &r.peek_colors(),
+                        session.name,
+                        &format!("{} edit", step.label),
+                    );
+                }
+                // Development: `M38_VERIFY=1` checks the settled cache
+                // against re-bakes in place (direct light, bounce samples).
+                let mut edit_pages: Vec<Vec<continuum_gpu::CachePage>> = Vec::new();
+                let mut edit_image = Vec::new();
+                if std::env::var_os("M38_VERIFY").is_some() {
+                    // Frames past the settle: does the error still fall?
+                    for k in 1..=300 {
+                        r.render(camera, &view);
+                        frames += 1;
+                        if k % 100 == 0 {
+                            let st = r.stats().unwrap_or_default();
+                            eprintln!(
+                                "  {k} frames after: error {:.3}%; samples {} at wanted {} fallback {} requests {}",
+                                clamped_rmse(&r.peek_colors(), reference) * 100.0,
+                                st.samples,
+                                st.at_wanted,
+                                st.fallback_pixels,
+                                st.requests
+                            );
+                        }
+                    }
+                    edit_image = r.peek_colors();
+                    edit_pages = (0..=session.case.lights.len() as u32)
+                        .chain([u32::MAX])
+                        .map(|ch| r.read_cache_pages(ch))
+                        .collect();
+                    if let Some(t) = r.check_cache_table() {
+                        eprintln!(
+                            "  table: {} held, {} differ from the GPU's: {:?}",
+                            t.0, t.1, t.2
+                        );
+                    }
+                    let b = r.verify_bounce(0.01);
+                    let d = r.verify_cache();
+                    if session.case.sky.is_some() {
+                        let k = r.verify_sky();
+                        eprintln!(
+                            "  verify sky: {} pages, light values differing {}, sky changed on {} (largest {:.4}), {} over the ledger's threshold, {} violations",
+                            k.pages,
+                            k.light_differing,
+                            k.changed,
+                            k.largest_change,
+                            k.over_threshold,
+                            k.violations
+                        );
+                    }
+                    eprintln!(
+                        "  verify: direct {} of {} values differ (largest {:.4}); bounce {} of {} pages changed, {} over 1%, {} missed by the ledger (largest {:.4} of {:.4})",
+                        d.differing,
+                        d.values,
+                        d.largest,
+                        b.changed,
+                        b.pages,
+                        b.over_epsilon,
+                        b.missed,
+                        b.largest_change,
+                        b.largest_value
+                    );
+                }
                 // Cold: a fresh renderer in the edited state (its
                 // construction not counted).
+                // Development: `M38_NO_COLD=1` skips it (no ratios).
+                let no_cold = std::env::var_os("M38_NO_COLD").is_some();
                 let mut c = session.renderer(state, (W, H));
                 let cview = target(&c, (W, H));
                 let mut cframes = 0;
-                let cold = trace(
-                    &mut c,
-                    &mut cframes,
-                    camera,
-                    &cview,
-                    reference,
-                    REFERENCE_CAP_S,
-                    |_| {},
-                );
+                let cold = if no_cold {
+                    Trace {
+                        reach_s: Some(1.0),
+                        ..Trace::default()
+                    }
+                } else {
+                    trace(
+                        &mut c,
+                        &mut cframes,
+                        camera,
+                        &cview,
+                        reference,
+                        REFERENCE_CAP_S,
+                        |_| {},
+                    )
+                };
+                if !edit_pages.is_empty() {
+                    let st = c.stats().unwrap_or_default();
+                    eprintln!(
+                        "  cold: samples {} at wanted {} fallback {} requests {}",
+                        st.samples, st.at_wanted, st.fallback_pixels, st.requests
+                    );
+                    for (ch, ours) in edit_pages.iter().enumerate() {
+                        let ch = if ch == edit_pages.len() - 1 {
+                            u32::MAX as usize
+                        } else {
+                            ch
+                        };
+                        compare_pages(ch, ours, &c.read_cache_pages(ch as u32));
+                    }
+                    // The cold start's own consistency, then its image with
+                    // every page's bounce re-gathered.
+                    let b = c.verify_bounce(0.01);
+                    let d = c.verify_cache();
+                    eprintln!(
+                        "  cold verify: direct {} of {} differ; bounce {} of {} pages changed, {} over 1% (largest {:.4} of {:.4})",
+                        d.differing,
+                        d.values,
+                        b.changed,
+                        b.pages,
+                        b.over_epsilon,
+                        b.largest_change,
+                        b.largest_value
+                    );
+                    let before = c.peek_colors();
+                    c.rebake_bounce(0.01);
+                    c.render(camera, &cview);
+                    c.wait();
+                    let after = c.peek_colors();
+                    eprintln!(
+                        "  cold re-gathered: against its image before {:.3}%, the reference {:.3}%, the edit's {:.3}% (the edit's against the reference {:.3}%)",
+                        clamped_rmse(&after, &before) * 100.0,
+                        clamped_rmse(&after, reference) * 100.0,
+                        clamped_rmse(&after, &edit_image) * 100.0,
+                        clamped_rmse(&edit_image, reference) * 100.0
+                    );
+                }
                 drop(c);
                 eprintln!(
                     "  {}: edit {:?} s settled {:?} s ({} frames) err {:.3}% worst {:.1} ms | cold {:?} s settled {:?} s err {:.3}% first {:.1} ms",

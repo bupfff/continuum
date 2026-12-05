@@ -94,11 +94,15 @@ const REQUEST_SET: u64 = 1 << 18;
 /// WindowServer past its watchdog and logged the user out (2026-11-22).
 const APPEND_PAGES: u32 = 4096;
 const APPEND_JOBS: u32 = 1 << 21;
+/// The movers' re-bake takes at least this many pages a frame (M38).
+const REBAKE_PAGES: u32 = 8;
+/// Jobs a frame's re-bake takes at least for its period to measure the
+/// re-bake's cost.
+const REBAKE_MEASURE: u32 = 4096;
 const INVALID_CAP: u32 = 1 << 14;
 /// Candidate pages (tested texel by texel) per frame at most; more are
 /// marked invalid whole.
 const CANDIDATES: u32 = 1 << 16;
-const VISIBLE_WINDOW: u32 = 1;
 /// Bounce light: samples per page, channels kept per sample (three lights
 /// and the sky), slots listed incomplete per frame at most, and frames to
 /// wait before re-baking an incomplete page's samples (its requested pages
@@ -153,6 +157,28 @@ enum Planned {
     /// Not baked: the budget or the pool is spent.
     Full,
 }
+/// The ledger's bounce re-bakes waiting (M38): by priority (the shader's
+/// bits 24-27 of a listing), the highest first, in the order listed within
+/// one.
+#[derive(Default)]
+struct BounceQueue {
+    levels: [std::collections::VecDeque<u32>; 16],
+}
+
+impl BounceQueue {
+    fn push(&mut self, priority: u32, slot: u32) {
+        self.levels[(priority as usize).min(15)].push_back(slot);
+    }
+
+    fn pop(&mut self) -> Option<u32> {
+        self.levels.iter_mut().rev().find_map(|q| q.pop_front())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.levels.iter().all(|q| q.is_empty())
+    }
+}
+
 /// Request priorities' flags (the shader's `SECONDARY`, `WANTS_SAMPLES`),
 /// and the bounces a page's samples should hold (bits 24–27; with
 /// `SECONDARY` only, M10 gate 25).
@@ -1162,6 +1188,9 @@ pub struct CachePage {
     /// Whether its sky is baked (not the guess a page planned with the sky
     /// later shows until its sky is baked alone; M14 gate 8).
     pub sky_baked: bool,
+    /// Whether the latest frame read it (pixels, reflections or bounce
+    /// rays; development, M38).
+    pub visible: bool,
 }
 
 /// A page's key, (object, chart | mip << 24, page x | page y << 16), unpacked
@@ -1477,7 +1506,7 @@ pub(crate) struct VirtualCache {
     /// Bounce light's ledger (M22): listed slots in the order listed (the
     /// largest charges first did worse: pages next to a mover take a large
     /// charge again each frame and starve the rest), and the set of them.
-    bounce_queue: std::collections::VecDeque<u32>,
+    bounce_queue: BounceQueue,
     bounce_queued: std::collections::HashSet<u32>,
     /// Pages baked for bounce samples' hits (secondary requests), with their
     /// keys: kept resident while any page's bounce samples wait for their
@@ -1559,6 +1588,10 @@ pub(crate) struct VirtualCache {
     append_pages: u32,
     alloc_frame: Vec<u32>,
     appended: f32,
+    /// The latest read-back frame's appended jobs.
+    last_appended: u32,
+    /// Jobs the movers' re-bake of pages in view may take a frame (M38).
+    rebake_cap: u32,
     table: PageTable,
     /// Resident pages: key → (slot, table entry).
     map: KeyMap<(u32, u32)>,
@@ -1656,6 +1689,16 @@ pub(crate) struct VirtualCache {
     /// quarter more than it, so the bake still progresses.
     floor_period: f32,
     floor_frame: u32,
+    /// The caller's wait for the GPU after the last frame call
+    /// ([`add_wait`](Self::add_wait)): GPU-bound as the frame call's own.
+    caller_wait: Duration,
+    /// The latest frames' periods (ms), by frame modulo 4; the period of
+    /// frames without a re-bake (ms, smoothed); and the re-bake's cost per
+    /// job (ms; M38), from frames with one: their period past the quiet
+    /// frames' over its jobs.
+    frame_periods: [f32; 4],
+    quiet_period: f32,
+    rebake_cost: Option<f32>,
     /// Slots to free, least recently used last (popped first).
     evict_queue: Vec<u32>,
     /// A frame whose invalid slots overflowed the list: every slot's mark
@@ -2222,6 +2265,8 @@ impl VirtualCache {
             append_pages,
             alloc_frame: vec![0; options.pages as usize],
             appended: 0.0,
+            last_appended: 0,
+            rebake_cap: u32::MAX,
             table,
             map: KeyMap::default(),
             slot_key: vec![[EMPTY; 3]; options.pages as usize],
@@ -2287,6 +2332,10 @@ impl VirtualCache {
             model_frame: 0,
             floor_period: 0.0,
             floor_frame: 0,
+            caller_wait: Duration::ZERO,
+            frame_periods: [0.0; 4],
+            quiet_period: 0.0,
+            rebake_cost: None,
             cap: options.bake_budget as f32,
             evict_queue: Vec::new(),
             overflowed: None,
@@ -2622,6 +2671,25 @@ impl VirtualCache {
         let stale_raw = map_wait(device, &stale_readback, index);
         let stale_marks: &[u32] = bytemuck::cast_slice(&stale_raw);
         let values: &[f32] = bytemuck::cast_slice(&raw);
+        // Channel `u32::MAX`: the bounce samples instead (9 samples × 6
+        // channels, the directional estimate last, × three halves;
+        // development, M38).
+        let bounce_raw = (ch == u32::MAX).then(|| self.read_buffer(device, 73));
+        let used_raw = self.read_buffer(device, 40);
+        let used: &[u32] = bytemuck::cast_slice(&used_raw);
+        let bounce: &[u32] = bounce_raw.as_deref().map_or(&[], bytemuck::cast_slice);
+        let half = |w: u32, hi: bool| {
+            let h = if hi { w >> 16 } else { w & 0xffff };
+            let (sign, exp, frac) = ((h >> 15) & 1, (h >> 10) & 0x1f, h & 0x3ff);
+            let v = if exp == 0 {
+                frac as f32 * 2f32.powi(-24)
+            } else if exp == 31 {
+                f32::INFINITY
+            } else {
+                (1.0 + frac as f32 / 1024.0) * 2f32.powi(exp as i32 - 15)
+            };
+            if sign == 1 { -v } else { v }
+        };
         // The pool keeps a sky channel after the lights' whether or not the
         // sky is on (the shader's `vc_channels`).
         let channels = (self.lights + 1) as usize;
@@ -2646,11 +2714,22 @@ impl VirtualCache {
                 texel: self.options.base_texel
                     * self.scale[m as usize]
                     * (1u64 << mip.min(40)) as f32,
-                texels: (0..PAGE_TEXELS as usize)
-                    .map(|t| values[(first + t) * channels + ch as usize])
-                    .collect(),
+                texels: if ch == u32::MAX {
+                    let at = slot * 9 * 6 * 2;
+                    (0..9 * 6)
+                        .flat_map(|k| {
+                            let w = &bounce[at + 2 * k..at + 2 * k + 2];
+                            [half(w[0], false), half(w[0], true), half(w[1], false)]
+                        })
+                        .collect()
+                } else {
+                    (0..PAGE_TEXELS as usize)
+                        .map(|t| values[(first + t) * channels + ch as usize])
+                        .collect()
+                },
                 shown: stale_marks.get(slot).is_none_or(|&m| m == 0 || m == 3),
                 sky_baked: stale_marks.get(slot).is_none_or(|&m| m == 0),
+                visible: used.get(slot).is_some_and(|&u| u + 1 >= self.frame),
             });
         }
         pages
@@ -2723,6 +2802,12 @@ impl VirtualCache {
         let moved = std::mem::take(&mut self.moved_count);
         if moved > 0 {
             queue.write_buffer(self.buffer(60), 0, bytemuck::cast_slice(&self.moved));
+            if trace_bakes() {
+                eprintln!(
+                    "  re-bake cap {} jobs (cost {:?} ms, quiet {:.1} ms), budget {}, spent {}",
+                    self.rebake_cap, self.rebake_cost, self.quiet_period, self.budget, self.spent
+                );
+            }
         }
         // Bounce light's ledger (M22): charges when something moved; then,
         // every eighth still frame, a drain until one lists nothing.
@@ -2737,7 +2822,13 @@ impl VirtualCache {
                 self.drains.insert(self.frame);
             }
             if let Some(drain) = self.bounce_pass {
-                let control = [self.options.bounce_epsilon.max(0.0).to_bits(), drain as u32];
+                let control = [
+                    self.options.bounce_epsilon.max(0.0).to_bits(),
+                    drain as u32,
+                    // Diagnostics (`CONTINUUM_BOUNCE_FLAGS=charge_all`): a
+                    // move charges every page in full.
+                    bounce_flag("charge_all", false) as u32,
+                ];
                 queue.write_buffer(self.buffer(115), 24, bytemuck::cast_slice(&control));
             }
         }
@@ -2777,16 +2868,19 @@ impl VirtualCache {
                 self.lights,
                 self.options.light_ratio as u32,
             ],
-            movers: [moved, self.append_pages, self.append_jobs(), VISIBLE_WINDOW],
+            movers: [
+                moved,
+                self.append_pages,
+                self.append_jobs(),
+                self.rebake_cap,
+            ],
             ledger: [
                 self.moving,
                 POSE_RING,
                 self.options.ledger_epsilon.to_bits(),
-                // A limit on the ledger's re-bakes: the appended jobs'
-                // capacity (M9 gate 4: a limit of eight times the frame's
-                // budget bound in gate 2 and set visible pages aside); the
-                // top bit tells whether a moving light moved.
-                self.append_jobs().min(0x7fff_ffff) | (lit as u32) << 31,
+                // The top bit tells whether a moving light moved (the
+                // ledger's re-bakes share the movers' limit, `movers.w`).
+                (lit as u32) << 31,
             ],
             indirect: [
                 self.indirect_jobs.len() as u32,
@@ -2809,6 +2903,13 @@ impl VirtualCache {
                     | (self.options.request_split as u32) << 16
                     | (self.options.capped_rays as u32) << 17
                     | (self.options.bounce_hit_rays as u32) << 18
+                    // The exact sky test (M38): sky samples are hardware
+                    // rays and skies lag.
+                    | ((self.sky
+                        && self.sky_rays
+                        && self.options.sky_lag
+                        && bounce_flag("exact_sky", true)) as u32)
+                        << 19
                     // Deferred pages re-baked a frame, times this while
                     // the error-first dial pushes (M30).
                     | (if self.dial >= 0.5 { DIAL_BUDGET } else { 1 }) << 24,
@@ -2987,6 +3088,16 @@ impl VirtualCache {
                 }
             }
         }
+        if trace_bakes() {
+            for m in moved {
+                eprintln!("moved object {}: old {:?} new {:?}", m.object, m.old, m.new);
+            }
+            for (l, u) in unions.iter().enumerate() {
+                eprintln!(
+                    "shadow regions' union, light {l}: {u:?}; lights {lights:?}; scene {scene:?}"
+                );
+            }
+        }
         self.moved.clear();
         for u in unions {
             self.moved.push(v4(u.0, 0.0));
@@ -3038,7 +3149,17 @@ impl VirtualCache {
         let budget = self.options.bake_budget.max(PAGE_TEXELS) as u64;
         let pages = budget + self.append_pages as u64;
         let jobs = 4 * (budget + 81) + (self.append_pages * PAGE_TEXELS * self.lights) as u64;
-        pages.min(jobs / (PAGE_TEXELS * self.lights) as u64) as usize
+        // Every texel's sky sample must fit (at stride 1; M38: a cold start's
+        // check overran the list).
+        let sky = if self.sky {
+            self.buffer(46).size() / 8 / PAGE_TEXELS as u64
+        } else {
+            u64::MAX
+        };
+        pages
+            .min(jobs / (PAGE_TEXELS * self.lights) as u64)
+            .min(sky)
+            .max(1) as usize
     }
 
     /// Diagnostics: lists slots `slots` (resident) for a bake of every
@@ -3092,7 +3213,7 @@ impl VirtualCache {
             self.lights,
             self.options.light_ratio as u32,
         ];
-        params.movers = [0, self.append_pages, self.append_jobs(), VISIBLE_WINDOW];
+        params.movers = [0, self.append_pages, self.append_jobs(), self.append_jobs()];
         params.ledger = [
             self.moving,
             POSE_RING,
@@ -3169,7 +3290,7 @@ impl VirtualCache {
             self.lights,
             self.options.light_ratio as u32,
         ];
-        params.movers = [0, self.append_pages, self.append_jobs(), VISIBLE_WINDOW];
+        params.movers = [0, self.append_pages, self.append_jobs(), self.append_jobs()];
         params.ledger = [
             self.moving,
             POSE_RING,
@@ -3400,7 +3521,18 @@ impl VirtualCache {
         let bytes = r.tiles as u64 * 16;
         encoder.copy_buffer_to_buffer(self.buffer(39), 0, &r.buffer, 0, bytes);
         encoder.copy_buffer_to_buffer(self.buffer(42), 0, &r.buffer, bytes, STATS_BYTES);
-        if self.log.last().is_some_and(|l| l.moved > 0) || self.options.indirect || self.lighting {
+        // The same test as `collect`'s: a stale pass run for deferred
+        // pages alone (nothing moved) is read back too. (Copied only when
+        // something moved until M38: without bounce light, such a frame read
+        // the ring's copy from two frames before, and evicted that frame's
+        // invalid pages again, every other frame, for good.)
+        // With moving lights the ledger runs every frame, its re-bakes of
+        // held pages too (M38).
+        if self.log.last().is_some_and(|l| l.moved > 0 || l.stale_pass)
+            || self.options.indirect
+            || self.lighting
+            || self.moving > 0
+        {
             let at = bytes + STATS_BYTES + TIMESTAMP_BYTES;
             if self.lighting {
                 encoder.copy_buffer_to_buffer(
@@ -3498,6 +3630,7 @@ impl VirtualCache {
         if let Some(t) = &mut self.last_frame {
             *t += waited;
         }
+        self.caller_wait = waited;
     }
 
     /// After the frame's submission (`index`): starts its readbacks, without
@@ -3526,6 +3659,9 @@ impl VirtualCache {
     pub(crate) fn begin_frame(&mut self, device: &wgpu::Device, lit_resident: Option<&[bool]>) {
         let start = Instant::now();
         let period = self.last_frame.take().map(|p| {
+            // The last frame's (this one's minus one; frames read back two
+            // late find theirs here).
+            self.frame_periods[(self.frame.wrapping_sub(1) % 4) as usize] = p.as_secs_f32() * 1e3;
             self.periods = [self.periods[1], self.periods[2], p];
             let mut sorted = self.periods;
             sorted.sort();
@@ -3609,20 +3745,35 @@ impl VirtualCache {
                 } else {
                     0.8
                 };
-                // Re-baking for movers comes out of the same time.
-                self.budget = ((self.model.budget(target) - self.appended) * dither)
+                // Re-baking for movers comes out of the same time, while it
+                // goes on (M38: after one edit's re-bake the smoothed
+                // re-bake held the leak scene's budget at its floor for
+                // ten frames that re-baked nothing).
+                let rebaking = if self.last_appended > 0 {
+                    self.appended
+                } else {
+                    0.0
+                };
+                self.budget = ((self.model.budget(target) - rebaking) * dither)
                     .clamp(MIN_BUDGET.min(cap_most), cap_most);
             }
         } else if target > 0.0
             && let Some(period) = period
         {
             let period = period.as_secs_f32() * 1e3;
-            let gpu_bound = self.waiting > Duration::from_millis(1);
+            // (The caller's own wait counts, M38: a caller waiting for each
+            // frame, as the benchmarks do, left the renderer nothing to
+            // wait for, and the budget never shrank.)
+            let gpu_bound =
+                self.waiting + std::mem::take(&mut self.caller_wait) > Duration::from_millis(1);
             let target = limit(target);
             if gpu_bound && period > target {
                 self.budget *= target / period;
             } else if period < target {
-                self.budget *= 1.1;
+                // Faster the further below (at most a quarter a frame, M38:
+                // 1.1 a frame took 31 frames from the floor to the cap after
+                // each measure of the floor).
+                self.budget *= (target / period).clamp(1.1, 1.25);
             }
             self.budget = self.budget.clamp(MIN_BUDGET.min(cap_most), cap_most);
         }
@@ -3671,6 +3822,33 @@ impl VirtualCache {
         }
         self.evicting += evicting.elapsed();
         self.plan(device, requests);
+        // The movers' re-bake of pages in view and the moving lights' ledger
+        // (M38): what fits half the time from quiet frames' period to the
+        // longest frame planned (`error_frame_ms`, or what frames take with
+        // the bake at its floor and their allowance), at the re-bake's
+        // measured cost (half, as its cost moves between edits); the pages
+        // planned adapt to what frames take. (Less the pages planned, taken
+        // at the re-bake's cost, Sponza's deferred pages drained 8 a frame
+        // behind sky re-bakes.) Until measured, what the bake budget's cap
+        // leaves after the pages planned (a job is a sun texel). Past it a
+        // page keeps its light until re-baked. (Not from the GPU time
+        // model: on Apple's GPUs its timestamps read 0 here.)
+        let least = REBAKE_PAGES * PAGE_TEXELS * self.lights;
+        // At rest the deferred pages drain at least as fast as the bake
+        // budget (M38: at the time's share, 9 pages a frame, Sponza's 6,000
+        // deferred by an edit took 170 frames).
+        let at_rest = self.last_motion + 1 < self.frame;
+        let resting = if at_rest { self.budget as u32 } else { 0 };
+        let longest = limit(target).max(self.options.error_frame_ms);
+        self.rebake_cap = match self.rebake_cost {
+            Some(cost) if self.quiet_period > 0.0 && target > 0.0 => {
+                (0.5 * (longest - self.quiet_period).max(0.0) / cost) as u32
+            }
+            _ => (cap_most as u32).saturating_sub(self.spent),
+        }
+        .max(least)
+        .max(resting)
+        .min(self.append_jobs());
         // World-space bounce cells (M35): what the budget leaves after the
         // pages, at least `CELL_FLOOR` (cells made since the counters were
         // read back are not counted yet).
@@ -3781,7 +3959,7 @@ impl VirtualCache {
         let mut incomplete: Vec<u32> = Vec::new();
         let mut sky_listed: Vec<u32> = Vec::new();
         let mut missing: Vec<(u32, u32)> = Vec::new();
-        if moved || self.options.indirect || self.lighting {
+        if moved || self.options.indirect || self.lighting || self.moving > 0 {
             let at = 4 * tiles + (STATS_BYTES + TIMESTAMP_BYTES) as usize / 4;
             mover.copy_from_slice(&words[at..at + 32]);
             let listed = (mover[1] as usize).min(INVALID_CAP as usize);
@@ -3814,6 +3992,29 @@ impl VirtualCache {
             }
         }
         let appended = mover[5].min(self.append_jobs());
+        // The re-bake's cost (M38): quiet frames' period, and from a frame
+        // with a re-bake (taking at least a tenth of its period) at once to
+        // a higher measure, halfway to a lower one (jobs differ: adding a
+        // light to the leak scene cost 3× moving one). (Not past the floor's
+        // period: measured while held pages re-baked, it took whole frames
+        // and left a cost of 0.)
+        let period = self.frame_periods[(frame % 4) as usize];
+        if period > 0.0 {
+            if appended == 0 {
+                self.quiet_period = if self.quiet_period > 0.0 {
+                    0.9 * self.quiet_period + 0.1 * period
+                } else {
+                    period
+                };
+            } else if appended >= REBAKE_MEASURE && self.quiet_period > 0.0 {
+                let each = (period - self.quiet_period).max(0.1 * period) / appended as f32;
+                self.rebake_cost =
+                    Some(
+                        self.rebake_cost
+                            .map_or(each, |c| if each > c { each } else { 0.5 * (c + each) }),
+                    );
+            }
+        }
         let record = &mut self.log[frame as usize - 1];
         record.rebaked_pages = mover[6];
         record.rebaked_texels = appended;
@@ -3927,6 +4128,7 @@ impl VirtualCache {
             record.error_probes = probe_words.iter().filter(|q| q[14] > 0.0).count() as u32;
         }
         self.appended = 0.8 * self.appended + 0.2 * appended as f32;
+        self.last_appended = appended;
         self.evict_invalid(&invalid, frame);
         // Sky re-bakes for movers (M9 gate 3): a receiver's now; a moved
         // object's page (listed once per sky bake) a while later.
@@ -3938,16 +4140,21 @@ impl VirtualCache {
                 continue;
             }
             bounce_listed += 1;
-            let slot = entry & 0x3fff_ffff;
+            let slot = entry & 0x00ff_ffff;
+            let priority = (entry >> 24) & 0xf;
             if trace_bakes() {
                 eprintln!(
-                    "bounce listed frame {frame} slot {slot} object {}",
+                    "bounce listed frame {frame} slot {slot} object {} priority {priority}",
                     self.slot_key[slot as usize][0]
                 );
             }
             if self.bounce_queued.insert(slot) {
-                self.bounce_queue.push_back(slot);
+                self.bounce_queue.push(priority, slot);
             }
+            // A new round of work for its samples: their retries count
+            // afresh (capped per round, not per page's life: over a session
+            // of edits the cap ran out, M38).
+            self.slot_retries[slot as usize] = 0;
         }
         if self.drains.remove(&frame) && bounce_listed == 0 && self.last_motion < frame {
             self.bounce_dirty = false;
@@ -4191,8 +4398,16 @@ impl VirtualCache {
         let stale: &[u32] = bytemuck::cast_slice(&stale_raw);
         let mut marks = std::collections::BTreeMap::<u32, usize>::new();
         let (mut held, mut differ, mut some) = (0, 0, Vec::new());
+        let mut extra = 0usize;
         for (i, e) in self.table.entries.iter().enumerate() {
             if e[0] == EMPTY {
+                // An entry the GPU holds and the CPU does not.
+                if gpu.get(i).is_some_and(|g| g[0] != EMPTY) {
+                    extra += 1;
+                    if extra <= 4 {
+                        eprintln!("GPU-only table entry {i}: {:?}", gpu[i]);
+                    }
+                }
                 continue;
             }
             *marks
@@ -4206,7 +4421,7 @@ impl VirtualCache {
                 }
             }
         }
-        eprintln!("stale marks of mapped slots (mark: count): {marks:?}");
+        eprintln!("stale marks of mapped slots (mark: count): {marks:?}; GPU-only entries {extra}");
         // The map against the table: each key mapped should sit at its entry.
         let (mut mapped, mut lost) = (0usize, Vec::new());
         for (k, &(slot, entry)) in &self.map {
@@ -4661,7 +4876,7 @@ impl VirtualCache {
             && share >= bounce
             && self.spent + bounce <= budget
             && self.bake_list.len() < budget as usize
-            && let Some(slot) = self.bounce_queue.pop_front()
+            && let Some(slot) = self.bounce_queue.pop()
         {
             self.bounce_queued.remove(&slot);
             let k = self.slot_key[slot as usize];

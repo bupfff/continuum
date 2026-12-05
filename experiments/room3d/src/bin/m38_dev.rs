@@ -47,6 +47,20 @@ fn renderer(session: &Session, variant: &str) -> Renderer {
             "one bounce" => o.bounces = 1,
             "no rest" => o.bounce_rest = false,
             "static" => case.movers.clear(),
+            // The session's first two edits applied (Sponza: the plant
+            // moved, the curtain parked 1 km away).
+            "after2" => {
+                for step in session.steps.iter().take(2) {
+                    step.edit.apply(&mut case);
+                }
+            }
+            // The last mover 20 m below where the session starts it (under
+            // Sponza's floor) instead.
+            "under" => {
+                let &i = case.movers.last().expect("a mover");
+                case.scene.instances[i].position = session.case.scene.instances[i].position
+                    + continuum::glam::DVec3::new(0.0, -20.0, 0.0);
+            }
             _ => panic!("unknown variant {variant}"),
         }
     }
@@ -138,6 +152,27 @@ fn main() {
             continue;
         }
         let session = build();
+        // `M38_DEV_PAIR=a;b`: variant a against variant b (one start each).
+        if let Some(pair) = list("M38_DEV_PAIR") {
+            let (a, sa, _, _) = settled(&session, &pair[0]);
+            let (b, sb, _, _) = settled(&session, &pair[1]);
+            if let Some(dir) = std::env::var_os("M38_DEV_SAVE") {
+                for (img, n) in [(&a, "a"), (&b, "b")] {
+                    let raw: Vec<u8> = img
+                        .iter()
+                        .flat_map(|c| c.iter().flat_map(|v| v.to_le_bytes()))
+                        .collect();
+                    std::fs::write(Path::new(&dir).join(format!("pair_{n}.f32")), raw).unwrap();
+                }
+            }
+            println!(
+                "| {name} | {} vs {} | {:.3}% | {sa:?}, {sb:?} | |",
+                pair[0],
+                pair[1],
+                clamped_rmse(&b, &a) * 100.0
+            );
+            continue;
+        }
         for variant in VARIANTS {
             if variants
                 .as_ref()

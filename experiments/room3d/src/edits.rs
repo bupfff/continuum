@@ -77,6 +77,23 @@ impl Session {
     /// movers and moving lights, otherwise as the scorecard builds it
     /// (`Renderer`'s defaults with the case's overrides).
     pub fn renderer(&self, case: &Case, (w, h): (u32, u32)) -> Renderer {
+        let mut options = RendererOptions {
+            moving_lights: self.moving_lights.clone(),
+            ..case.options(CacheOptions::default())
+        };
+        // Development (disclosed if used): `M38_OPT=no aa;no bounce;no hit
+        // rays` changes every renderer the benchmark builds.
+        if let Ok(v) = std::env::var("M38_OPT") {
+            for word in v.split(';') {
+                match word.trim() {
+                    "no aa" => options.anti_aliasing = false,
+                    "no bounce" => options.bounce = false,
+                    "no hit rays" => options.cache_options.hit_rays = false,
+                    "" => {}
+                    w => panic!("unknown M38_OPT {w}"),
+                }
+            }
+        }
         Renderer::new(
             MaskConeKernel::new().expect("GPU"),
             wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -84,10 +101,7 @@ impl Session {
             &case.scene,
             case.origin,
             &case.lights,
-            RendererOptions {
-                moving_lights: self.moving_lights.clone(),
-                ..case.options(CacheOptions::default())
-            },
+            options,
         )
     }
 }
@@ -223,21 +237,24 @@ pub fn leak_lights() -> Session {
     }
 }
 
+/// Instance `i`'s bounding box centre in the world.
+fn centre_of(case: &Case, i: &Instance) -> DVec3 {
+    let tris = &case.scene.geometries[i.geometry].triangles;
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for t in tris {
+        for &p in t {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+    }
+    i.position + i.rotation.as_dmat3() * ((lo + hi) * 0.5 * i.scale).as_dvec3()
+}
+
 /// The instance of a geometry with `triangles` triangles (or twice that: a
 /// double-sided material's are doubled) whose centre is nearest `point`
 /// (world).
 fn nearest(case: &Case, triangles: usize, point: DVec3) -> usize {
-    let centre = |i: &Instance| {
-        let tris = &case.scene.geometries[i.geometry].triangles;
-        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for t in tris {
-            for &p in t {
-                lo = lo.min(p);
-                hi = hi.max(p);
-            }
-        }
-        i.position + i.rotation.as_dmat3() * ((lo + hi) * 0.5 * i.scale).as_dvec3()
-    };
+    let centre = |i: &Instance| centre_of(case, i);
     case.scene
         .instances
         .iter()
@@ -277,9 +294,26 @@ pub fn sponza(assets: &Path) -> Session {
     // The pots (4,957 triangles), their leaves (8, cut out), the curtains
     // (5,504): Sponza's primitives as the file has them.
     let pot = nearest(&case, 4957, ahead);
-    let leaves = nearest(&case, 8, case.scene.instances[pot].position);
+    // (By the pot's centre: Sponza's instances share one position, so by
+    // that the leaves of another pot were taken until 2026-12-05.)
+    let leaves = nearest(&case, 8, centre_of(&case, &case.scene.instances[pot]));
     let curtain = nearest(&case, 5504, ahead);
     case.movers = vec![pot, leaves, curtain];
+    // Development: `M38_NO_CURTAIN=1`: the curtain not movable.
+    if std::env::var_os("M38_NO_CURTAIN").is_some() {
+        case.movers.pop();
+    }
+    if std::env::var_os("M38_PICKS").is_some() {
+        for &i in &case.movers {
+            let inst = &case.scene.instances[i];
+            eprintln!(
+                "mover {i}: geometry {} ({} triangles), centre {:?}",
+                inst.geometry,
+                case.scene.geometries[inst.geometry].triangles.len(),
+                centre_of(&case, inst) - case.origin
+            );
+        }
+    }
     let place = |i: usize, by: DVec3| {
         let inst = &case.scene.instances[i];
         (i, inst.rotation, inst.position + by)
@@ -307,4 +341,28 @@ pub fn sponza(assets: &Path) -> Session {
         moving_lights: Vec::new(),
         steps,
     }
+}
+
+/// Development: Sponza's plant moved 1 m and back (the second reference is
+/// the scene as it began).
+pub fn sponza_round_trip(assets: &Path) -> Session {
+    let mut session = sponza(assets);
+    session.name = "sponza, round trip";
+    let Edit::Place(list) = &session.steps[0].edit else {
+        unreachable!()
+    };
+    let back: Vec<(usize, Mat3, DVec3)> = list
+        .iter()
+        .map(|&(i, _, _)| {
+            let inst = &session.case.scene.instances[i];
+            (i, inst.rotation, inst.position)
+        })
+        .collect();
+    session.steps.truncate(1);
+    session.steps.push(Step {
+        label: "E7b move the plant back",
+        local: true,
+        edit: Edit::Place(back),
+    });
+    session
 }

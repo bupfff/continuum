@@ -126,3 +126,233 @@ What the traces show (`M38_TRACE=1`, every frame's error and work):
 - **Moving lights re-bake in one frame** everything their move touches on
   visible pages (pages out of view are set aside): adding a light (a
   parked one moved into the room) took 257 ms.
+
+## Sponza after an edit (2026-12-05, uncommitted work; development)
+
+Round trip (`M38_ONLY=round`: the plant moved 1 m, then back), one start:
+
+| Variant | E7 settled error | E7b settled error | Note |
+|---|---|---|---|
+| defaults | 1.55% | about 2% | cold floor 0.009% |
+| no AA | 1.38% | 1.99% | |
+| no hit rays | 0.57% | 0.63% | |
+| curtain not movable | 1.53% | 2.26% | |
+| every page charged on a move (`CONTINUUM_BOUNCE_FLAGS=charge_all`) | 1.43% | 1.09% | so uncharged bounce samples are not the main cause |
+| no bounce light, before the readback fix | 150–177%, never settles | | |
+| no bounce light, after it | 1.81% (2.80% another run) | 0.91% | cold floor 0.000% |
+
+Found and fixed (uncommitted): `encode_readback` copied the mover
+stats only when something moved (or with bounce light or lighting levels),
+while `collect` also reads them after a stale pass run for deferred pages
+alone. Without bounce light such a frame read the ring's copy from two
+frames before and evicted that frame's invalid pages again, every other
+frame, for good.
+
+Then (the same session, uncommitted until the rehearsal; no bounce light,
+`M38_OPT="no bounce"`, round trip's first edit E7, one start each):
+
+1. **Reflections never asked for the wanted page** once a coarser one was
+   resident (`reflected_light` stopped at the first mip found). Now it also
+   requests the wanted mip. Settled E7 against a cold start: 1.8–2.8% →
+   0.000%, staying there 300 frames on; every resident direct value matches
+   a re-bake (0 of 5,660,280 differ), sky 0 of 34,940 pages.
+2. **The wrong leaves moved.** Sponza's instances all share one position;
+   the plant's leaves are now picked by their bounding box's centre nearest
+   the pot's (pot 76, leaves 75).
+3. **The exact sky test** (`extra.x` bit 19, with hardware sky rays and
+   `sky_lag`). The solid-angle charge bounds a page's sky change by every
+   moved sphere's angle, so moving the plant charged 31,567 of 31,574
+   pages in view and the sky list (16,384) overflowed. Instead a page's
+   sky can have changed only if one of its samples' bin rays meets a box a
+   mover left or entered: `vc_stale_texels` traces those rays (each
+   sample's spun hemicube, as the bake) against the moved boxes alone, one
+   workgroup a page. 12,272 pages listed for the same move, none missed
+   (`verify_sky`: 0 changed unlisted). Cost 40.5 ms with all 192 bins a
+   sample; 7.1 ms testing, for a box whose sphere is narrower than a bin's
+   inscribed cone, the one bin containing its direction, and for wider
+   ones the cells of each face the cone reaches.
+4. **Pages in view were appended before their texels were tested**: every
+   visible light candidate took one of the 4,096 appended pages. Now the
+   texel test appends a page once it finds a stale texel, reserving
+   exactly its jobs.
+5. **The move's re-bake had no time limit**: 642 pages (34,759 texel jobs)
+   re-baked in the move's frame, 54 ms of bake, 110–147 ms frames. Now the
+   movers' re-bake of pages in view takes at most what the bake budget's
+   cap (20,000 units, raised by the dial) leaves after the pages planned;
+   the moved object's own pages come first. A page in view past it keeps
+   its light, deferred (until now a rigid mover's shadow made it invalid),
+   and deferred pages drain under the same cap while nothing moves (until
+   now 32 a frame). E7: move frame 73–96 ms, 296–308 pages re-baked in it
+   and the rest within two frames; t_edit 3.0–5.5 s against t_cold
+   32–48 s (0.064–0.17×); settled 0.000% from the reference.
+
+Not used: the GPU time model (`BakeModel`). On this machine its camera
+passes read 0.2 ms in Sponza against 42 ms measured (Apple's timestamps at
+pass boundaries), and its cost per unit is never refit, so a cap from it
+was 135k jobs.
+
+Open:
+- **Sponza's frames sit near the bar without any edit.** Shading takes
+  40–51 ms (the machine warm), and the frame-period controller's budget
+  climbs while the bake idles, then falls to its floor every 120 frames
+  (`FLOOR_FRESH`): during a cold start it ranged 1,500–15,000 units and
+  frames 49–95 ms. An edit landing at a high budget bakes it whole in the
+  next frames (one at 93.6 ms after E7). Lever: grow the budget only while
+  the bake spends it.
+
+## Rehearsals 1 and 2 (2026-12-05, one start each; development)
+
+| Edit | Rehearsal 1: ratio, settled error, worst frame | Rehearsal 2 |
+|---|---|---|
+| E1 move the crate 1 m (local, bar 0.25×) | 0.474×, 0.045%, 21.4 ms | 0.399×, 0.024%, 17.5 ms |
+| E2 open the door (large, 1×) | 0.749×, 0.407%, 18.3 ms | 0.857×, 0.421%, 21.0 ms |
+| E3 delete the wall (large) | 0.889×, 0.282%, 44.9 ms | 0.962×, 0.282%, 32.0 ms |
+| E4 re-colour the bright light (local) | 0.005×, 0.292%, 13.3 ms | 0.002×, 0.292%, 6.2 ms |
+| E5 move the dim light 1.5 m (local) | 0.029×, 0.000%, 90.1 ms | 0.002×, 0.000%, 30.4 ms |
+| E6 add a light (large) | 0.209×, 0.011%, **268.5 ms** | 0.097×, 0.011%, 49.8 ms |
+| E7 move the plant 1 m (local) | 0.023×, 0.015%, 95.0 ms | 0.118×, 0.009%, 87.8 ms |
+| E8 delete the curtain (local) | 0.227×, **0.526%**, **125.0 ms** | **0.381×**, **0.526%**, **106.9 ms** |
+| E9 re-colour the sun (local) | 0.002×, **0.572%**, **129.0 ms** | 0.002×, **0.572%**, 55.1 ms |
+
+Both failed all three criteria. Between them (found in the first's
+traces):
+
+6. **The sky list overflowed**: deleting the curtain listed 42,800 pages
+   for their sky against a list of 16,384, and the rest were lost. A page
+   past it is now marked changed-but-unlisted and deferred, and listed in
+   a later frame.
+7. **The renderer sat idle during each cold run**, and its first frame
+   after took 2.2× a settled one (E9's 129 ms with nothing to bake). The
+   benchmark renders 16 settled frames, untimed, before each edit (in the
+   gate binary's doc comment).
+8. **The frame-period controller ignored the caller's wait**: the
+   benchmark waits for every frame, which left the renderer nothing to
+   wait for, so it never counted as GPU-bound and the budget never shrank.
+   The caller's wait now counts.
+9. **A moving light re-baked everything its move touched in one frame**
+   (E6: 268 ms). Its ledger now shares the movers' re-bake cap; past it a
+   page keeps its light, marked held (5), and is checked again the next
+   frame. Mixed texels whose light has not moved since their last bake are
+   skipped (they had been re-baked on every check, 10× a cold start's
+   pages). The cap comes from the re-bake's cost measured from frame
+   periods (quiet frames' period and the extra time per job, the estimate
+   rising at once and falling by halves).
+
+## Sponza's settled residual: bounce samples a cold start never gathers
+
+E8 settled at 0.526% (0.664% after 300 more frames) in every run, the
+same value each time. What it was not:
+
+- Deferred pages: those in view drain (`CONTINUUM_TRACE_DEFER`); 1,186 to
+  1,520 out of view stay deferred and are not shown.
+- Direct light and sky: every resident value matches a re-bake and the
+  cold start's (0 of 5.5M; sky 0 of 34,049 pages).
+- The curtain parked 1 km away (the benchmark's delete): a cold start with
+  it there against one with it 20 m under the floor differs by 0.011%
+  (`m38_dev`, `M38_DEV_PAIR`).
+
+Without bounce light E8 settles at 0.000%. With it the error sits on one
+curtain's hem: 0.1% of the pixels hold 63% of the squared error, the edit
+brighter. Comparing bounce samples page by page with the cold start's
+(`M38_VERIFY`, now also bounce samples and their directional estimate):
+after the edit 15,375 pages held samples that the cold start's did not
+(it bakes them for bounce rays' hits, without samples). Pages planned for
+hits with the sky later are marked 2, not 1, so the ledger took them for
+pages with samples: the curtain's move charged them and the drain gathered
+their samples. Glossy reflections read such pages (Sponza's floor
+reflecting the hem), and a page without samples shows no bounce light
+there.
+
+Fixed: the ledger skips a page whose samples were never gathered. E8
+settled 0.664% → **0.040%** (cold floor 0.017%), its bounce work 1.92× →
+1.00× a cold start's; E7 0.014%.
+
+Tried and reverted: reflections asking for samples, as pixels do. E8
+settled at 0.009%, but every hit page then gathered samples: a cold start
+took 68–81 s to within 1% instead of 40–50 s. Reflections of pages baked
+for hits show no bounce light (a gap against Cycles, small: the floor
+reflects a few percent; lever: read the nearest coarser page with
+samples).
+
+Diagnostics fixed on the way: `verify_cache` overran the sky sample list
+on a cold start (the re-bake's chunk now fits it), and the checks no
+longer restore a buffer the re-bake resized.
+
+## After an edit: bounce light gathered again (2026-12-05, development)
+
+Between rehearsals, uncommitted:
+
+1. **Re-baking for movers counted twice against the budget.** The model
+   path took the smoothed re-bake off the budget even in frames that
+   re-baked nothing (after E1's move the budget sat at its floor for ten
+   frames). Only a frame that follows a re-bake is charged now.
+2. **The budget climbed 1.1× a frame** after each measure of its floor (31
+   frames from floor to cap); now up to 1.25×.
+3. **Deferred pages drained 9 a frame at rest** (the re-bake's time share).
+   At rest the drain may take the whole bake budget; and pages deferred
+   out of view are re-baked too once nothing moves (until now kept until
+   in view; bounce rays read them).
+4. **The ledger's pages are gathered in order of charge**, highest first,
+   pages in view ahead (`vc_bounce` writes a priority in bits 24–27 of each
+   listed entry; the CPU keeps a queue per level).
+5. **A mover's own pages out of view are deferred** at its move, not
+   marked invalid: invalid, the crate's pages were evicted, and every
+   bounce sample the ledger gathered after the move missed the crate and
+   gathered again.
+6. **A bounce sample that reads a deferred or held page** (its light
+   lagging a move) counts it short and retries after its re-bake.
+
+Tried and reverted: deferring, rather than invalidating, out-of-view pages
+under a rigid mover's shadow. The leak scene's floor lost the coarse pages
+bounce rays read under the crate's shadow, so samples read coarser ones,
+were marked incomplete, and gathered again: deferring cut E1's bounce work
+by 28% (139k → 101k samples) but not its time to 1% (0.48–0.50 s), and it
+settled at 0.50% (a block of floor pages beside the crate, 4% dark;
+re-gathering every page, `charge_all`, left it), so it was taken out.
+
+E1 now: 0.33–0.35× t_cold (0.49–0.52 s against 1.47–1.50 s), settled
+0.15–0.25%, worst frame 20 ms; its bounce work 1.25× a cold start's.
+
+### Why E1 sits at a third of a cold start
+
+Moving the crate 1 m changes the dim room's light everywhere: the image
+after the move is 2.7% brighter on average than before (relative RMSE
+16.5%), with every tile changed in the same direction. The dim room is lit
+almost wholly by bounce light (two bounces), and the crate stands in the
+path of the light leaking through the doorway. A uniform shift s over a
+share f of the image gives an RMSE of s√f, so within 1% means re-gathering
+at least 86% of what the view shows. Measured (`CONTINUUM_TRACE_BAKES`):
+the move listed 4,873 pages in view and the drain 662 more; at the budget's
+cap the ledger gathers about 280 pages a frame (14–15 ms frames), so one
+pass over the view takes 17 frames (0.25 s, 0.17× t_cold) before the
+second bounce is current. With two bounces kept apart, a sample that reads
+a hit still waiting its turn retries after it: each listed page was
+gathered three times in all (5,535 ledger gathers, 9,779 retries), and the
+error crossed 1% while the retries ran (frame 35).
+
+So the bar of 0.25× for a "local" edit assumed a local change; this edit's
+change is local in geometry and global in light. Gathering everything the
+ledger charges cannot reach it: even one pass over the view without the
+second bounce is 0.17×. Levers: (a) propagate the change rather than
+re-gather (shoot the difference in light from what moved, as incremental
+and dynamic radiosity do: Chen 1990, George et al. 1990, Drettakis and
+Sillion 1997; not checked for this setting yet); (b) a first pass that
+re-gathers the view's pages with the hits' old second bounce and retries
+only where a hit's one-bounce light changed by more than a tolerance (the
+retries now follow any hit that was listed, changed or not).
+
+### Sponza with these changes
+
+One start (`M38_STEPS=2`): E7 0.087× (3.68 s against 42.2 s), settled
+0.017%, worst frame 84.5 ms; E8 **0.422×** (20.9 s against 49.5 s; 0.603×
+before the drain and ordering changes), settled 0.039%, worst frame
+99.7 ms. E8 in phases: the view's direct light and sky within 2.3 s (error
+31.7% → 2.7%); then the deferred pages out of view drain at 20–50 a frame
+(the frame-period controller holds the budget at 1,000–4,000 units, as
+Sponza's frames take 50–65 ms to render alone) while the error stays at
+2.7% (to 8.9 s); then the sky of the pages bounce rays reach, the error
+still 2.3% (to 14.5 s); then the bounce samples, within 1% at 20.9 s.
+Deleting the curtain changes the image by 42% (relative RMSE against
+before: the curtain is gone) and leaves 2.7% once the view's own light is
+current: as E1's, a change local in geometry and broad in bounce light,
+gathered after the hits it reads.

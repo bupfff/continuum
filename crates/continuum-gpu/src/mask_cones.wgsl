@@ -3669,9 +3669,9 @@ fn vc_find(k: vec3<u32>) -> u32 {
             // re-bakes it.
             let stale = atomicLoad(&slot_stale[e.w]);
             // 3: a page on a moved object, its sky a guess (M9 gate 3).
-            // DEFERRED: shown with its light until re-baked.
+            // DEFERRED and HELD: shown with its light until re-baked.
             sky_guess = stale == 3u;
-            if (stale != 0u && stale != 3u && stale != DEFERRED) {
+            if (stale != 0u && stale != 3u && stale != DEFERRED && stale != HELD) {
                 if (stale == 2u) { slot_used[e.w] = vc.counts.y; }
                 return NONE;
             }
@@ -4505,6 +4505,22 @@ fn moved_box(i: u32) -> Box3 {
 // the pixels unshadowed for about 90 frames.
 const DEFERRED: u32 = 4u;
 const DEFERRED_A_FRAME: u32 = 32u;
+// A page in view the moving lights' ledger found stale past the re-bake's
+// limit (M38): shown with its light, checked again in the next frame (set
+// aside instead, as until M38, its pixels fell back; M9 gate 2's limit made
+// 33% of them do).
+const HELD: u32 = 5u;
+// Frames since a slot was last read within which its page counts as in
+// view.
+const VISIBLE_WINDOW: u32 = 1u;
+
+// Room for `count` jobs of the movers' re-bake of pages in view (M38): the
+// jobs the time left allows this frame (`vc.movers.w`), reserved whole
+// pages at a time. Without room a page in view keeps its light, deferred
+// (moving Sponza's plant re-baked 642 pages in its frame, 54 ms of bake).
+fn reserve_rebake(count: u32) -> bool {
+    return atomicAdd(&mover_stats[26], count) + count <= vc.movers.w;
+}
 
 // Marks slot `s` deferred if it has no mark yet (a mark already there, an
 // invalid one above all, stands).
@@ -4555,7 +4571,7 @@ fn may_be_shadowed(p: Box3, l: u32, s: u32) -> bool {
 // partial re-bake would clear it while texels made stale now stayed stale.
 fn mark_invalid(s: u32) {
     let old = atomicExchange(&slot_stale[s], 1u);
-    if (old == 0u || old == 2u || old == 3u || old == DEFERRED) {
+    if (old == 0u || old == 2u || old == 3u || old == DEFERRED || old == HELD) {
         let q = atomicAdd(&mover_stats[1], 1u);
         if (q < arrayLength(&invalid_list)) { invalid_list[q] = s; }
     }
@@ -4603,11 +4619,250 @@ fn fail_entry(entry: u32, s: u32) {
 
 // Lists slot `s` for the CPU to re-bake its sky (once; `own`: a page on a
 // moved object).
-fn list_sky(s: u32, own: bool) {
-    if (sky_ledger[2u * s].w != 0.0) { return; }
-    sky_ledger[2u * s].w = 1.0;
+fn list_sky(s: u32, own: bool) -> bool {
+    // 1: listed; 2: changed, not listed yet (out of view, or no room).
+    if (sky_ledger[2u * s].w == 1.0) { return false; }
     let q = atomicAdd(&mover_stats[7], 1u);
-    if (q < arrayLength(&sky_list)) { sky_list[q] = s | select(0u, 0x80000000u, own); }
+    if (q >= arrayLength(&sky_list)) {
+        // No room (M38: deleting Sponza's curtain listed 42,800; marked
+        // listed, those past the list kept their old sky for good): marked
+        // changed and deferred, listed by the stale pass in a later frame.
+        sky_ledger[2u * s].w = 2.0;
+        defer_slot(s);
+        return false;
+    }
+    sky_ledger[2u * s].w = 1.0;
+    sky_list[q] = s | select(0u, 0x80000000u, own);
+    return true;
+}
+
+// The exact sky test (M38; extra.x bit 19, where sky samples are hardware
+// rays through the hemicube's 192 bins and skies lag): a page's sky can
+// have changed only if a ray of one of its samples meets a box a mover left
+// or entered, so `vc_stale_texels` traces those rays against the boxes
+// alone. The solid angle the movers' spheres subtend (`charge_sky`) bounds
+// the change without knowing where the sky is open: moving Sponza's plant
+// 1 m charged 31,567 of 31,574 pages in view past the threshold, more than
+// the list holds.
+fn exact_sky() -> bool {
+    return (vc.extra.x & 0x80000u) != 0u;
+}
+
+// A candidate's flags (`candidates`' x, above the slot): its texels test
+// the lights' moved boxes, its sky samples the movers' boxes, it is in view.
+const CAND_LIGHTS: u32 = 0x40000000u;
+const CAND_SKY: u32 = 0x80000000u;
+const CAND_VISIBLE: u32 = 0x20000000u;
+const CAND_SLOT: u32 = 0x1fffffffu;
+
+// Whether a mover's box, where it was or is now, reaches above box `p`'s
+// lowest point (the sky lies above the horizon: rays climbing from the page
+// meet nothing lower).
+fn may_block_sky(p: Box3) -> bool {
+    let lights_n = vc.sky.z;
+    let first = 2u * lights_n + 2u;
+    let stride = 4u + 4u * lights_n;
+    for (var k = 0u; k < vc.movers.x; k++) {
+        let e = first + k * stride;
+        if (moved_box(e).hi.z > p.lo.z || moved_box(e + 2u).hi.z > p.lo.z) { return true; }
+    }
+    return false;
+}
+
+// Whether the ray from `o` along `d` meets box `b` (padded a little).
+fn ray_meets_box(o: vec3<f32>, d: vec3<f32>, b: Box3) -> bool {
+    if (any(b.lo > b.hi)) { return false; }
+    let far = max(max(abs(b.lo), abs(b.hi)), vec3<f32>(1.0));
+    let pad = vec3<f32>(1e-4 * max(far.x, max(far.y, far.z)));
+    let dd = select(d, vec3<f32>(1e-20), abs(d) < vec3<f32>(1e-20));
+    let t0 = (b.lo - pad - o) / dd;
+    let t1 = (b.hi + pad - o) / dd;
+    let near = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z));
+    let away = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
+    return away >= max(near, 0.0);
+}
+
+// The smallest angle from a hemicube bin's centre direction to its cell's
+// edge (`IND_R` 8: 0.0849 rad at the top face's corners), a little less.
+const BIN_INSCRIBED: f32 = 0.08;
+
+// The hemicube bin (`bin_local`'s layout, `IND_R` 8) whose cell holds
+// local direction `d` (z along the normal, at or above the horizon).
+fn bin_containing(d: vec3<f32>) -> u32 {
+    let r = f32(IND_R);
+    let ri = IND_R;
+    if (d.z >= max(abs(d.x), abs(d.y))) {
+        let i = u32(clamp(floor((d.x / d.z + 1.0) * 0.5 * r), 0.0, r - 1.0));
+        let j = u32(clamp(floor((d.y / d.z + 1.0) * 0.5 * r), 0.0, r - 1.0));
+        return j * ri + i;
+    }
+    var side = 0u;
+    var a = 0.0;
+    var z = 0.0;
+    if (abs(d.x) >= abs(d.y)) {
+        side = select(1u, 0u, d.x > 0.0);
+        a = d.y / abs(d.x);
+        z = d.z / abs(d.x);
+    } else {
+        side = select(3u, 2u, d.y > 0.0);
+        a = d.x / abs(d.y);
+        z = d.z / abs(d.y);
+    }
+    let col = u32(clamp(floor((a + 1.0) * 0.5 * r), 0.0, r - 1.0));
+    let row = u32(clamp(floor(z * 0.5 * r), 0.0, r * 0.5 - 1.0));
+    return ri * ri + side * (ri * ri / 2u) + row * ri + col;
+}
+
+// Whether a ray of the sky sample at `texel` (page key `key`, as
+// `hw_vc_bake_sky_movers` turns and aims them) meets a moved box. Each
+// box's bounding sphere first: skipped below the sample's horizon or
+// behind its surface; else only bins within its angular radius are traced
+// against the box.
+fn sample_sees_mover(key: vec3<u32>, texel: vec2<u32>, apex: vec3<f32>, normal: vec3<f32>) -> bool {
+    let lights_n = vc.sky.z;
+    let first = 2u * lights_n + 2u;
+    let stride = 4u + 4u * lights_n;
+    let boxes = min(2u * vc.movers.x, 8u);
+    var toward = array<vec4<f32>, 8>();
+    var any_box = false;
+    for (var q = 0u; q < boxes; q++) {
+        let b = moved_box(first + (q / 2u) * stride + 2u * (q % 2u));
+        toward[q] = vec4<f32>(0.0, 0.0, 0.0, 2.0);
+        if (any(b.lo > b.hi)) { continue; }
+        let c = (b.lo + b.hi) * 0.5;
+        let r = 0.5 * length(b.hi - b.lo) * 1.001 + 1e-4;
+        let v = c - apex;
+        let d = length(v);
+        if (c.z + r <= apex.z || dot(normal, v) < -r) { continue; }
+        any_box = true;
+        // Inside the sphere: every bin is traced (cosine limit -1).
+        let lim = select(sqrt(max(1.0 - (r / d) * (r / d), 0.0)), -1.0, d <= r);
+        toward[q] = vec4<f32>(v / max(d, 1e-20), lim);
+        if (lim > 1.0) { continue; }
+    }
+    if (!any_box) { return false; }
+    // More than eight boxes (four movers moved): every box, every bin.
+    let all = 2u * vc.movers.x > 8u;
+    let spin = hemicube_spin(vec3<u32>(key.x, key.y, key.z ^ (texel.x * 0x9E3779B1u) ^ (texel.y * 0x85EBCA77u)));
+    // The turned hemicube's frame (as `turned_bin` builds it), so each
+    // sphere's direction is compared with the bins' local directions
+    // without building each bin's world direction.
+    var a = vec3<f32>(0.0, 0.0, 1.0);
+    if (abs(normal.z) > 0.9) { a = vec3<f32>(1.0, 0.0, 0.0); }
+    let t0 = normalize(cross(normal, a));
+    let b0 = cross(normal, t0);
+    let cs = cos(spin);
+    let sn = sin(spin);
+    let ft = cs * t0 + sn * b0;
+    let fb = cs * b0 - sn * t0;
+    var local = array<vec3<f32>, 8>();
+    // A sphere narrower than any bin's inscribed angle (`BIN_INSCRIBED`)
+    // holds no bin's centre but, perhaps, that of the bin its direction
+    // falls in: that bin's ray alone is traced. Wider ones (samples near a
+    // mover) take the loop over every bin.
+    var wide = false;
+    for (var q = 0u; q < boxes; q++) {
+        let t = toward[q];
+        if (t.w > 1.0) { continue; }
+        let u = vec3<f32>(dot(t.xyz, ft), dot(t.xyz, fb), dot(t.xyz, normal));
+        local[q] = u;
+        if (t.w < cos(BIN_INSCRIBED)) {
+            wide = true;
+            continue;
+        }
+        // Below the hemisphere: no bin's centre that near.
+        if (u.z <= 0.0) { continue; }
+        let b = bin_containing(u);
+        let dir = turned_bin(normal, b, spin);
+        if (dir.z > 0.0 && ray_meets_box(apex, dir, moved_box(first + (q / 2u) * stride + 2u * (q % 2u)))) { return true; }
+    }
+    if (!wide && !all) { return false; }
+    if (all) {
+        for (var b = 0u; b < IND_BINS; b++) {
+            let dir = turned_bin(normal, b, spin);
+            if (dir.z <= 0.0) { continue; }
+            for (var k = 0u; k < vc.movers.x; k++) {
+                let e = first + k * stride;
+                if (ray_meets_box(apex, dir, moved_box(e)) || ray_meets_box(apex, dir, moved_box(e + 2u))) { return true; }
+            }
+        }
+        return false;
+    }
+    // Wide spheres: on each face of the hemicube, the cells the cone can
+    // reach (its directions lie within chord `rho` of its axis), each bin
+    // whose centre lies within the cone traced.
+    for (var q = 0u; q < boxes; q++) {
+        let lim = toward[q].w;
+        if (lim > 1.0 || lim >= cos(BIN_INSCRIBED)) { continue; }
+        let box = moved_box(first + (q / 2u) * stride + 2u * (q % 2u));
+        let u = local[q];
+        // The chord of the cone's half-angle (2 at most: all directions).
+        let rho = sqrt(max(2.0 - 2.0 * lim, 0.0)) + 1e-3;
+        for (var f = 0u; f < 5u; f++) {
+            let span = face_span(u, rho, f);
+            if (span.x > span.y || span.z > span.w) { continue; }
+            for (var j = u32(span.z); j <= u32(span.w); j++) {
+                for (var i = u32(span.x); i <= u32(span.y); i++) {
+                    var b = j * IND_R + i;
+                    if (f > 0u) { b = IND_R * IND_R + (f - 1u) * (IND_R * IND_R / 2u) + j * IND_R + i; }
+                    let l = bin_local(b, IND_R);
+                    if (dot(l, u) < (lim - 1e-4) * length(l)) { continue; }
+                    let dir = turned_bin(normal, b, spin);
+                    if (dir.z > 0.0 && ray_meets_box(apex, dir, box)) { return true; }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// The cells of hemicube face `f` (0 the top, then x+, x-, y+, y-, as
+// `bin_local` lays them) that directions within chord `rho` of unit `u`
+// (local) can fall in: columns x..y and rows z..w (empty if x > y or z > w).
+// On a face its own axis is the largest component, so at least 1/sqrt(3).
+fn face_span(u: vec3<f32>, rho: f32, f: u32) -> vec4<f32> {
+    var axis = u.z;
+    var pa = u.x;
+    var pb = u.y;
+    var rows = f32(IND_R);
+    if (f == 1u) { axis = u.x; pa = u.y; pb = u.z; }
+    if (f == 2u) { axis = -u.x; pa = u.y; pb = u.z; }
+    if (f == 3u) { axis = u.y; pa = u.x; pb = u.z; }
+    if (f == 4u) { axis = -u.y; pa = u.x; pb = u.z; }
+    if (f > 0u) { rows = f32(IND_R) * 0.5; }
+    let q0 = max(axis - rho, 0.57735);
+    let q1 = min(axis + rho, 1.0);
+    if (q0 > q1) { return vec4<f32>(1.0, 0.0, 1.0, 0.0); }
+    let a0 = min((pa - rho) / q0, (pa - rho) / q1);
+    let a1 = max((pa + rho) / q0, (pa + rho) / q1);
+    let b0 = min((pb - rho) / q0, (pb - rho) / q1);
+    let b1 = max((pb + rho) / q0, (pb + rho) / q1);
+    let r = f32(IND_R);
+    let i0 = clamp(floor((a0 + 1.0) * 0.5 * r), 0.0, r - 1.0);
+    let i1 = clamp(floor((a1 + 1.0) * 0.5 * r), 0.0, r - 1.0);
+    // Rows: the top face's y as its columns' x; a side's height z in 0..1.
+    var j0 = clamp(floor((b0 + 1.0) * 0.5 * r), 0.0, rows - 1.0);
+    var j1 = clamp(floor((b1 + 1.0) * 0.5 * r), 0.0, rows - 1.0);
+    if (f > 0u) {
+        j0 = clamp(floor(b0 * 0.5 * r), 0.0, rows - 1.0);
+        j1 = clamp(floor(b1 * 0.5 * r), 0.0, rows - 1.0);
+        if (b1 < 0.0) { return vec4<f32>(1.0, 0.0, 1.0, 0.0); }
+    }
+    return vec4<f32>(i0, i1, j0, j1);
+}
+
+// Slot `s`'s sky changed (the exact test): listed for a re-bake in view,
+// else set aside (it may trail; in view again, its sky is listed).
+fn sky_changed(s: u32, visible: bool) {
+    if (visible) {
+        if (list_sky(s, false)) { atomicAdd(&mover_stats[17], 1u); }
+    } else {
+        // Out of view: deferred, its sky marked changed (2), listed once
+        // in view (a page deferred for its direct light alone keeps its
+        // sky).
+        defer_slot(s);
+        if (sky_ledger[2u * s].w == 0.0) { sky_ledger[2u * s].w = 2.0; }
+    }
 }
 
 // The solid angle a sphere of radius `r` around `c` subtends from the
@@ -4724,8 +4979,12 @@ fn vc_bounce(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (s >= arrayLength(&slot_stale)) { return; }
     let info = slot_info[3u * s];
     if (info.w == 0u) { return; }
-    // Baked without bounce samples (for light at hits).
+    // Baked without bounce samples (for light at hits), or its samples
+    // never gathered: nothing to gather again (M38: pages planned for hits
+    // with the sky later are marked 2, not 1, so a move charged 15k of
+    // Sponza's, and the drain gathered samples a cold start never has).
     if (bitcast<f32>(slot_info[3u * s + 2u].w) == 1.0) { return; }
+    if (unpack2x16float(indirect[indirect_at(s, 0u, 0u)].y).y == 0.0) { return; }
     let drain = atomicLoad(&bounce_state[7]) != 0u;
     var led = bounce_ledger[2u * s];
     var mask = bitcast<vec4<u32>>(bounce_ledger[2u * s + 1u]);
@@ -4737,6 +4996,10 @@ fn vc_bounce(@builtin(global_invocation_id) gid: vec3<u32>) {
         let lights_n = vc.sky.z;
         let first = 2u * lights_n + 2u;
         let stride = 4u + 4u * lights_n;
+        if (vc.movers.x > 0u && atomicLoad(&bounce_state[8]) != 0u) {
+            led.x += 1.0;
+            led.z += 1.0;
+        }
         for (var k = 0u; k < vc.movers.x; k++) {
             let e = first + k * stride;
             if (bitcast<u32>(moved[e].w) == m) {
@@ -4784,7 +5047,7 @@ fn vc_bounce(@builtin(global_invocation_id) gid: vec3<u32>) {
     let threshold = bitcast<f32>(atomicLoad(&bounce_state[6])) * select(1.0, 0.01, drain);
     // While moving, only pages pixels read re-bake; the drain at rest takes
     // the rest.
-    let visible = slot_used[s] + vc.movers.w >= vc.counts.y;
+    let visible = slot_used[s] + VISIBLE_WINDOW >= vc.counts.y;
     let due = (charge > threshold && (drain || visible)) || (drain && (info.w & 4u) != 0u);
     // Listed (bit 1) in the frame bits 8-31 hold; again if no re-bake came
     // within 16 frames.
@@ -4792,8 +5055,28 @@ fn vc_bounce(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (due && ((info.w & 2u) == 0u || since > 16u)) {
         let q = atomicAdd(&mover_stats[7], 1u);
         if (q < arrayLength(&sky_list)) {
-            sky_list[q] = s | 0x40000000u;
+            // Bits 24-27: its priority (M38), the charge over the threshold
+            // on a log scale (0-11), 4 more for a page pixels read: the CPU
+            // re-bakes the highest first (in the order listed, the leak
+            // scene's crate and Sponza's curtain re-gathered as much as a
+            // cold start before the error fell within 1%).
+            let base = max(bitcast<f32>(atomicLoad(&bounce_state[6])), 1e-12);
+            let level = clamp(i32(floor(log2(max(charge / base, 1e-9)))) + 4, 0, 11);
+            let bucket = u32(level) + select(0u, 4u, visible);
+            sky_list[q] = s | 0x40000000u | (bucket << 24u);
             slot_info[3u * s].w = (info.w & 0xffu) | 2u | ((vc.counts.y & 0xffffffu) << 8u);
+            // Two bounces kept apart (M38): its one-bounce light is not yet
+            // current, so second-level samples that read it before its
+            // re-bake retry after it (else they kept the old light, in an
+            // order the GPU does not fix).
+            if (two_levels()) {
+                for (var k = 0u; k < 9u; k++) {
+                    let at = ind1_at(s, k, 0u);
+                    let v = indirect[at];
+                    let y = unpack2x16float(v.y);
+                    if (y.y == 1.0) { indirect[at] = vec2<u32>(v.x, pack2x16float(vec2<f32>(y.x, 0.5))); }
+                }
+            }
         }
     }
 }
@@ -4810,7 +5093,7 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mark = atomicLoad(&slot_stale[s]);
     if (mark == 1u) { return; }
     let m = info.x;
-    let visible = slot_used[s] + vc.movers.w >= vc.counts.y;
+    let visible = slot_used[s] + VISIBLE_WINDOW >= vc.counts.y;
     if (visible) { atomicAdd(&mover_stats[2], 1u); }
     let lo = bitcast<vec3<f32>>(slot_info[3u * s + 1u].xyz);
     let hi = bitcast<vec3<f32>>(slot_info[3u * s + 2u].xyz);
@@ -4825,27 +5108,48 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (mark == DEFERRED) {
         atomicAdd(&mover_stats[24], 1u);
         if (!visible) {
-            // Kept out of view (its light may lag; re-baked once in view),
-            // unless a rigid mover's shadow reaches it.
-            if (!lag_only(page)) { mark_invalid(s); }
-            return;
+            // Out of view: invalid if a rigid mover's shadow reaches it;
+            // while objects move, kept (its light may lag; re-baked once in
+            // view); at rest, re-baked as those in view if the frame has
+            // room (M38: bounce rays read pages out of view, and re-baked
+            // only once a gather had read them, the leak scene's crate
+            // gathered its bounce light twice).
+            if (!lag_only(page)) {
+                mark_invalid(s);
+                return;
+            }
+            if (vc.movers.x != 0u) { return; }
         }
         // Its sky charged as any page's (a page invalidated there is done).
         let known_sky = bitcast<u32>(sky_ledger[2u * s + 1u].w) != 0u;
-        if (vc.sky.y == 1u && known_sky && !charge_sky(s, info.xyz, lo, hi, page, visible)) { return; }
+        if (vc.sky.y == 1u && known_sky) {
+            // Under the exact test no charge is kept: a page deferred with
+            // its sky changed (out of view) is listed.
+            if (exact_sky()) {
+                if (sky_ledger[2u * s].w == 2.0) {
+                    list_sky(s, false);
+                    // No room in the list yet: kept, listed later.
+                    if (sky_ledger[2u * s].w == 2.0) { return; }
+                }
+            } else if (!charge_sky(s, info.xyz, lo, hi, page, visible)) {
+                return;
+            }
+        }
         let count = PAGE_TEXELS * lights_n;
         var entry = NONE;
         // At most `DEFERRED_A_FRAME` re-baked a frame (outside the bake
         // budget: more made BrainStem's moving frames 1.17× longer), times
         // extra.x's top byte while the error-first dial pushes (M30).
+        // While nothing moves, as many as the re-bake's time allows (M38).
         let per_frame = DEFERRED_A_FRAME * max(vc.extra.x >> 24u, 1u);
-        if (atomicLoad(&mover_stats[5]) + count <= vc.movers.z && atomicAdd(&mover_stats[25], 1u) < per_frame) {
+        if (atomicLoad(&mover_stats[5]) + count <= vc.movers.z
+            && (vc.movers.x == 0u || atomicAdd(&mover_stats[25], 1u) < per_frame)
+            && reserve_rebake(count)) {
             entry = append_page(s, info.xyz, lo, hi);
         }
-        if (entry == NONE) {
-            if (!lag_only(page)) { mark_invalid(s); }
-            return;
-        }
+        // Without room it keeps its light (in view, M38: until then a
+        // rigid mover's shadow on it made it invalid).
+        if (entry == NONE) { return; }
         let j = append_jobs(count);
         if (j == NONE) {
             fail_entry(entry, s);
@@ -4876,8 +5180,11 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (A deforming object's lights catching up in slices update none of
     // its pages whole: its texels take the test below, M12 gate 2.)
     if (own && own_mask != 0u) {
+        // Out of view: deferred, re-baked at rest (M38: marked invalid, the
+        // leak scene's crate was missing from every bounce sample the
+        // ledger re-gathered after its move, and each gathered again).
         if (!visible) {
-            mark_invalid(s);
+            defer_slot(s);
             return;
         }
         let entry = append_page(s, info.xyz, lo, hi);
@@ -4886,6 +5193,10 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
             return;
         }
         let updated = countOneBits(own_mask & ((1u << lights_n) - 1u));
+        // Re-baked in its frame whatever the re-bake's time (the stale pass
+        // runs before the texel test, so pages on moved objects come first;
+        // other pages take what they leave, M38).
+        atomicAdd(&mover_stats[26], PAGE_TEXELS * updated);
         let j = append_jobs(PAGE_TEXELS * updated);
         if (j == NONE) {
             atomicAdd(&mover_stats[3], 1u);
@@ -4914,80 +5225,169 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
     // light, it is marked invalid and baked anew: re-baking its light in
     // place would clear the guess's mark.
     let unknown_sky = vc.sky.y == 1u && bitcast<u32>(sky_ledger[2u * s + 1u].w) == 0u;
-    if (vc.sky.y == 1u && !unknown_sky && !charge_sky(s, info.xyz, lo, hi, page, visible)) { return; }
+    // The exact sky test (M38) leaves the sky to the texel pass: a page with
+    // a known sky, not listed yet and shown as it stands, whose samples may
+    // see a moved box.
+    var sky_test = false;
+    if (vc.sky.y == 1u && exact_sky()) {
+        sky_test = !unknown_sky && mark == 0u && sky_ledger[2u * s].w == 0.0 && may_block_sky(page);
+        if (sky_test && visible) { atomicAdd(&mover_stats[16], 1u); }
+    } else if (vc.sky.y == 1u && !unknown_sky && !charge_sky(s, info.xyz, lo, hi, page, visible)) {
+        return;
+    }
     var candidate = false;
     for (var l = 0u; l < lights_n && !candidate; l++) {
         candidate = may_be_shadowed(page, l, s);
     }
-    if (!candidate) { return; }
+    if (!candidate && !sky_test) { return; }
     // A page hidden for another reason (its sky the guess, set aside by the
     // ledger) is not re-baked in part: the fill would show it.
-    if (unknown_sky || mark != 0u) {
+    if (candidate && (unknown_sky || mark != 0u)) {
         mark_invalid(s);
         return;
     }
     let c = atomicAdd(&mover_stats[4], 1u);
     if (c >= arrayLength(&candidates)) {
-        mark_invalid(s);
+        if (candidate) {
+            mark_invalid(s);
+        } else {
+            // No room for its sky's test: taken as changed.
+            sky_changed(s, visible);
+        }
         return;
     }
-    var entry = NONE;
-    if (visible) {
-        entry = append_page(s, info.xyz, lo, hi);
-        if (entry == NONE) {
-            candidates[c] = vec2<u32>(NONE, NONE);
-            if (lag_only(page)) {
-                atomicStore(&slot_stale[s], DEFERRED);
-                atomicAdd(&mover_stats[24], 1u);
-            } else {
-                mark_invalid(s);
-            }
-            return;
-        }
-    }
-    candidates[c] = vec2<u32>(s, entry);
+    // The texel test appends a page in view to the bake once it finds a
+    // texel stale, within the re-bake's time, and defers it without room
+    // (M38; until then every page in view a mover's shadow might reach was
+    // appended first, and one without room marked invalid if a texel was
+    // stale: 20,306 pages in Sponza's view for one move, its pixels
+    // waiting seconds). Out of view, a stale texel marks it invalid.
+    let flags = select(0u, CAND_LIGHTS, candidate) | select(0u, CAND_SKY, sky_test) | select(0u, CAND_VISIBLE, visible);
+    candidates[c] = vec2<u32>(s | flags, NONE);
 }
 
-// One thread per candidate page's texel (dispatched in rows of 65,535
-// workgroups): its apex tested against each light's moved boxes. A stale
-// texel of a visible page is re-baked for the lights it depends on; one of
-// another page marks the page invalid.
+// The texel test, a workgroup per candidate page (dispatched in rows of
+// 65,535): each texel's apex tested against each light's moved boxes. A
+// visible page with stale texels is appended to the bake (M38: once, with
+// room for exactly those jobs) and they are re-baked for the lights they
+// depend on; a stale texel of another page marks the page invalid. The
+// page's sky samples (the exact sky test, M38) are tested across the
+// workgroup, and the page listed once.
+var<workgroup> stale_cand: vec2<u32>;
+var<workgroup> stale_sky_seen: u32;
+var<workgroup> stale_jobs: atomic<u32>;
+var<workgroup> stale_entry: u32;
+
 @compute @workgroup_size(64)
-fn vc_stale_texels(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let j = gid.x + gid.y * 65535u * 64u;
-    let c = j / PAGE_TEXELS;
-    let k = j % PAGE_TEXELS;
-    if (c >= min(atomicLoad(&mover_stats[4]), arrayLength(&candidates))) { return; }
-    let cand = candidates[c];
-    let s = cand.x;
-    if (s == NONE) { return; }
+fn vc_stale_texels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let c = wg.x + wg.y * 65535u;
+    if (li == 0u) {
+        var first = vec2<u32>(NONE, NONE);
+        if (c < min(atomicLoad(&mover_stats[4]), arrayLength(&candidates))) { first = candidates[c]; }
+        stale_cand = first;
+        stale_sky_seen = 0u;
+        atomicStore(&stale_jobs, 0u);
+    }
+    let cand = workgroupUniformLoad(&stale_cand);
+    if (cand.x == NONE) { return; }
+    let s = cand.x & CAND_SLOT;
     let info = slot_info[3u * s];
     let m = info.x;
     let chart = info.y & KEY_CHART_MASK;
     let mip = info.y >> KEY_MIP_SHIFT;
     let page = vec2<u32>(info.z & 0xffffu, info.z >> 16u);
     let n = vc_grid(chart, m, mip);
+    if ((cand.x & CAND_SKY) != 0u) {
+        // Each sample at the stride of the page's last sky bake.
+        let every = bitcast<u32>(sky_ledger[2u * s + 1u].w);
+        for (var t = li; t < PAGE_TEXELS; t += 64u) {
+            let x = t % PAGE_STRIDE;
+            let y = t / PAGE_STRIDE;
+            if (every == 0u || x % every != 0u || y % every != 0u) { continue; }
+            let texel = page * PAGE + vec2<u32>(x, y);
+            if (texel.x >= n.x || texel.y >= n.y) { continue; }
+            let surface = vc_surface(m, chart, n, texel);
+            if (surface.ok && sample_sees_mover(info.xyz, texel, surface.apex, surface.normal)) {
+                stale_sky_seen = 1u;
+            }
+        }
+        let seen = workgroupUniformLoad(&stale_sky_seen);
+        if (seen != 0u && li == 0u) { sky_changed(s, (cand.x & CAND_VISIBLE) != 0u); }
+    }
+    if ((cand.x & CAND_LIGHTS) == 0u) { return; }
+    var entry = NONE;
+    if ((cand.x & CAND_VISIBLE) != 0u) {
+        var mine = 0u;
+        for (var k = li; k < PAGE_TEXELS; k += 64u) {
+            mine += countOneBits(texel_staleness(s, m, chart, n, page, k).lights);
+        }
+        if (mine > 0u) { atomicAdd(&stale_jobs, mine); }
+        workgroupBarrier();
+        if (li == 0u) {
+            let jobs = atomicLoad(&stale_jobs);
+            var e = NONE;
+            // (One deferred by its sky this frame, the sky list full, is
+            // re-baked whole later.)
+            if (jobs > 0u && atomicLoad(&slot_stale[s]) == 0u) {
+                if (reserve_rebake(jobs)) {
+                    let lo = bitcast<vec3<f32>>(slot_info[3u * s + 1u].xyz);
+                    let hi = bitcast<vec3<f32>>(slot_info[3u * s + 2u].xyz);
+                    e = append_page(s, info.xyz, lo, hi);
+                }
+                // Without room: kept, deferred, until re-baked whole.
+                if (e == NONE) { defer_slot(s); }
+            }
+            stale_entry = e;
+        }
+        entry = workgroupUniformLoad(&stale_entry);
+        if (entry == NONE) { return; }
+    }
+    for (var k = li; k < PAGE_TEXELS; k += 64u) {
+        stale_texel(vec2<u32>(cand.x, entry), s, m, chart, n, page, k);
+    }
+}
+
+// Texel `k` of slot `s`'s page: the lights a mover may have shadowed it
+// from (a bit each) and its apex.
+struct Staleness {
+    lights: u32,
+    apex: Box3,
+}
+
+fn texel_staleness(s: u32, m: u32, chart: u32, n: vec2<u32>, page: vec2<u32>, k: u32) -> Staleness {
+    var r = Staleness(0u, Box3(vec3<f32>(0.0), vec3<f32>(0.0)));
     let texel = page * PAGE + vec2<u32>(k % PAGE_STRIDE, k / PAGE_STRIDE);
-    if (texel.x >= n.x || texel.y >= n.y) { return; }
+    if (texel.x >= n.x || texel.y >= n.y) { return r; }
     let surface = vc_surface(m, chart, n, texel);
-    if (!surface.ok) { return; }
+    if (!surface.ok) { return r; }
     let far = max(abs(surface.apex), vec3<f32>(1.0));
     let pad = 1e-5 * max(far.x, max(far.y, far.z));
-    let apex = Box3(surface.apex - vec3<f32>(pad), surface.apex + vec3<f32>(pad));
+    r.apex = Box3(surface.apex - vec3<f32>(pad), surface.apex + vec3<f32>(pad));
+    for (var l = 0u; l < vc.sky.z; l++) {
+        if (may_be_shadowed(r.apex, l, s)) { r.lights |= 1u << l; }
+    }
+    return r;
+}
+
+// Texel `k` of the candidate page in slot `s` against the lights' moved
+// boxes.
+fn stale_texel(cand: vec2<u32>, s: u32, m: u32, chart: u32, n: vec2<u32>, page: vec2<u32>, k: u32) {
+    let t = texel_staleness(s, m, chart, n, page, k);
+    if (t.lights == 0u) { return; }
+    if (cand.y == NONE) {
+        // Out of view: kept, deferred, where only deforming objects'
+        // catch-up made it stale (their lighting may lag); invalid where a
+        // rigid mover's shadow reaches it.
+        if (lag_only(t.apex)) {
+            defer_slot(s);
+        } else {
+            mark_invalid(s);
+        }
+        return;
+    }
     let lights_n = vc.sky.z;
     for (var l = 0u; l < lights_n; l++) {
-        if (!may_be_shadowed(apex, l, s)) { continue; }
-        if (cand.y == NONE) {
-            // Out of view: kept, deferred, where only deforming objects'
-            // catch-up made it stale (their lighting may lag); invalid where
-            // a rigid mover's shadow reaches it.
-            if (lag_only(apex)) {
-                defer_slot(s);
-            } else {
-                mark_invalid(s);
-            }
-            return;
-        }
+        if ((t.lights & (1u << l)) == 0u) { continue; }
         let at = append_jobs(1u);
         if (at == NONE) {
             // The bake is full: the page cannot be made current.
@@ -5004,7 +5404,8 @@ fn vc_stale_texels(@builtin(global_invocation_id) gid: vec3<u32>) {
 // After `vc_stale`: the texel test's dispatch size.
 @compute @workgroup_size(1)
 fn vc_args() {
-    let groups = (min(atomicLoad(&mover_stats[4]), arrayLength(&candidates)) * PAGE_TEXELS + 63u) / 64u;
+    // A workgroup a candidate.
+    let groups = min(atomicLoad(&mover_stats[4]), arrayLength(&candidates));
     dispatch_args[0] = min(groups, 65535u);
     dispatch_args[1] = (groups + 65534u) / 65535u;
     dispatch_args[2] = 1u;
@@ -5585,7 +5986,7 @@ fn vc_ledger(@builtin(global_invocation_id) gid: vec3<u32>) {
     // A page set aside is checked once wanted; nothing else changes unless a
     // light moved this frame.
     let lit = vc.ledger.w >> 31u == 1u;
-    if (set_aside == 2u && !visible) { return; }
+    if ((set_aside == 2u || set_aside == HELD) && !visible) { return; }
     if (set_aside == 0u && !lit) { return; }
     if (visible) { atomicAdd(&mover_stats[11], 1u); }
     let lo = bitcast<vec3<f32>>(slot_info[3u * s + 1u].xyz);
@@ -5637,6 +6038,16 @@ fn vc_ledger(@builtin(global_invocation_id) gid: vec3<u32>) {
                 ledger_bound[s * vc.ledger.x + j] = 0.0;
                 continue;
             } else {
+                // Mixed texels baked (or held) since the light last moved
+                // are current: a page held or set aside is checked again on
+                // frames no light moved (M38: re-baking them on every check
+                // re-baked the leak scene's view 3.5 times over for one
+                // move).
+                let baked = atomicLoad(&ledger[base + 3u]);
+                if (vc.counts.y - baked < ring
+                    && light_shift(light_poses[(baked % ring) * lights_n + l], now, page) <= 0.0) {
+                    continue;
+                }
                 if (visible) { atomicAdd(&mover_stats[12], 1u); }
                 // On a lattice, mixed texels hold while their bound since
                 // their last bake stays within a hashed share of ε (a half to
@@ -5685,24 +6096,27 @@ fn vc_ledger(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (atomicExchange(&slot_stale[s], 2u) == 0u) { atomicAdd(&mover_stats[10], 1u); }
             return;
         }
+        // Within the re-bake's limit (M38, shared with the movers'); past
+        // it the page is held: shown with its light, checked again next
+        // frame (what this frame re-baked of it stays current).
         if (entry == NONE) {
-            entry = append_page(s, info.xyz, lo, hi);
+            if (reserve_rebake(count)) { entry = append_page(s, info.xyz, lo, hi); }
             if (entry == NONE) {
-                atomicStore(&slot_stale[s], 2u);
+                atomicStore(&slot_stale[s], HELD);
                 atomicAdd(&mover_stats[10], 1u);
                 return;
             }
+        } else if (!reserve_rebake(count)) {
+            atomicAdd(&mover_stats[10], 1u);
+            bake_bounds[2u * entry].w = 1.0;
+            atomicStore(&slot_stale[s], HELD);
+            return;
         }
-        // Within the safety limit on the ledger's work; past it, the page
-        // is set aside (its pixels fall back for a frame).
-        var first = NONE;
-        if (atomicAdd(&mover_stats[14], count) + count <= (vc.ledger.w & 0x7fffffffu)) {
-            first = append_jobs(count);
-        }
+        let first = append_jobs(count);
         if (first == NONE) {
             atomicAdd(&mover_stats[10], 1u);
             bake_bounds[2u * entry].w = 1.0;
-            atomicStore(&slot_stale[s], 2u);
+            atomicStore(&slot_stale[s], HELD);
             return;
         }
         if (whole) {
@@ -5730,7 +6144,7 @@ fn vc_ledger(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // A page set aside with nothing stale left to re-bake is shown again
     // (one with texels re-baked is shown by the fill).
-    if (set_aside == 2u && entry == NONE) { atomicStore(&slot_stale[s], 0u); }
+    if ((set_aside == 2u || set_aside == HELD) && entry == NONE) { atomicStore(&slot_stale[s], 0u); }
 }
 
 // --- Bounce light in the view cache (M10 gate 1). ---
@@ -6116,6 +6530,15 @@ fn bounce_gather_rays(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: pt
     // its stale texels re-baked under movers rather than evicted, which
     // would leave the next re-bake's rays missing it (M22).
     slot_used[slot] = vc.counts.y;
+    // Deferred or held by a move (M38): its light lags until the stale pass
+    // re-bakes it (in use now, at the next), so the sample is short and
+    // retries after (gathered from the lagging light and kept, the leak
+    // scene's floor beside the moved crate settled 4% dark).
+    let lag = atomicLoad(&slot_stale[slot]);
+    if (lag == DEFERRED || lag == HELD) {
+        ind_short += w;
+        ind_short1 += w;
+    }
     let hn = shading_normal(hit.mesh, hit.tri, p, -dir);
     let hp = p + hit.normal * surface_offset(length(p));
     let reflect = bounce_albedo(hit.mesh, hit.tri, p, footprint) * (w / 3.14159265);
@@ -7633,10 +8056,19 @@ fn reflected_light(p: vec3<f32>, refl: vec3<f32>, roughness: f32) -> vec3<f32> {
     if (ratio > 1.0) { want = min(u32(round(log2(ratio))), top); }
     var slot = NONE;
     var r: PageRef;
+    var found = want;
     for (var m = want; m <= top; m++) {
         r = vc_page(hit.mesh, hc, uv, m);
         slot = vc_find(r.key);
+        found = m;
         if (slot != NONE) { break; }
+    }
+    // Shown from a coarser page: the wanted one asked for too. (Asked for
+    // only when none was found until M38: after an edit invalidated the
+    // wanted pages, coarser ones others held stood in for good, and
+    // Sponza's glints settled 1.3-2.8% darker than a cold start's.)
+    if (slot != NONE && found > want) {
+        vc_request(vc_page(hit.mesh, hc, uv, want).key, 1u | SECONDARY);
     }
     let hn = shading_normal(hit.mesh, hit.tri, q, -refl);
     let hp = q + hit.normal * surface_offset(length(q));
@@ -7661,6 +8093,10 @@ fn reflected_light(p: vec3<f32>, refl: vec3<f32>, roughness: f32) -> vec3<f32> {
         } else {
             e += sky_scale(hn) * vc_bilinear(slot, r, count);
         }
+        // (A page baked for hits holds no bounce samples and shows none
+        // here. Asking for them, as pixels do, gave Sponza's every hit page
+        // samples: a cold start took 68–81 s to within 1% instead of 40–50;
+        // M38.)
         if (vc.indirect.y == 1u) { e += indirect_light(slot, r); }
     }
     // The hit lit as Lambertian with its base color, metals too: a rough
