@@ -133,8 +133,9 @@ pub(crate) fn encode_display(
 pub struct LiveRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// The camera passes: the cached render, or a visibility pass then cached shading.
-    camera_passes: Vec<wgpu::ComputePipeline>,
+    /// The camera passes, with their bindings: the cached render, or a
+    /// visibility pass then cached shading.
+    camera_passes: Vec<(wgpu::ComputePipeline, Vec<u32>)>,
     display: wgpu::RenderPipeline,
     mark: wgpu::ComputePipeline,
     rebake: wgpu::ComputePipeline,
@@ -315,12 +316,9 @@ impl LiveRenderer {
             cache: None,
         });
         let camera_passes = if kernel.split.get() {
-            vec![
-                kernel.entry("visibility"),
-                kernel.entry("shade_cached_pass"),
-            ]
+            vec![kernel.pass("visibility"), kernel.pass("shade_cached_pass")]
         } else {
-            vec![kernel.entry("render_cached")]
+            vec![kernel.pass("render_cached")]
         };
         let (colors_buf, camera_binds, display_bind) = Self::targets(
             &device,
@@ -714,7 +712,7 @@ impl LiveRenderer {
     #[allow(clippy::too_many_arguments)]
     fn targets(
         device: &wgpu::Device,
-        camera_passes: &[wgpu::ComputePipeline],
+        camera_passes: &[(wgpu::ComputePipeline, Vec<u32>)],
         display: &wgpu::RenderPipeline,
         scene: &[(u32, wgpu::Buffer)],
         camera_buf: &wgpu::Buffer,
@@ -745,18 +743,18 @@ impl LiveRenderer {
                 .iter()
                 .copied()
                 .chain([(31, &vis_buf)])
-                .filter(|(b, _)| crate::VISIBILITY_BINDINGS.contains(b))
+                .filter(|(b, _)| camera_passes[0].1.contains(b))
                 .collect();
             entries.push((31, &vis_buf));
             vec![
-                bind_group(device, "live visibility", &camera_passes[0], &visibility),
-                bind_group(device, "live shading", &camera_passes[1], &entries),
+                bind_group(device, "live visibility", &camera_passes[0].0, &visibility),
+                bind_group(device, "live shading", &camera_passes[1].0, &entries),
             ]
         } else {
             vec![bind_group(
                 device,
                 "live compute",
-                &camera_passes[0],
+                &camera_passes[0].0,
                 &entries,
             )]
         };
@@ -1040,7 +1038,7 @@ impl LiveRenderer {
         self.queue
             .write_buffer(&self.dims_buf, 0, bytemuck::bytes_of(&dims));
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (pipeline, group) in self.camera_passes.iter().zip(&self.camera_binds) {
+        for ((pipeline, _), group) in self.camera_passes.iter().zip(&self.camera_binds) {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);

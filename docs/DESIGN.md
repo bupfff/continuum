@@ -2330,30 +2330,35 @@ summaries; each scene's run-to-run spread measured once and bars set above
 it, noisy scenes timed over more passes; two safety nets (every pipeline
 built and checked against Metal's limits in a test; a 60-frame smoke run of
 every scene after each change), binding lists taken from naga instead of
-kept by hand.
+kept by hand. **Done 2026-12-04** (`docs/results/safety-nets.md`):
+`bindings_fit_metal` and `every_pipeline_builds_on_metal` (two compute-path
+entries, `vc_bake_indirect` and `vc_shade_cones`, found at 30 buffers:
+known, skipped on Metal, a binding each to drop when needed); `smoke`
+(33 scene-and-option runs, 1.4 min); the 60 hand-kept lists replaced by
+naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-04, after the NVIDIA showcase; v0.3.2 + M35–M37).**
+**Start here (updated 2026-12-04, after the safety nets; v0.3.2 + M35–M37).**
 History lives in git and `docs/results/`. The direction changed: read
 §3.9 first.
-- **Now:** phase 1's open-ended polishing gives way to **proving the
-  architecture** for two uses (§3.9): lighting in editors without baking,
-  and simulation or synthetic data with a stated error. Cells (§3.4b) stay
-  opt-in (M37 G1 missed by one settling time; everything else passed).
-- **Next:** (1) the workflow's safety nets and tools (§3.9, "Workflow"):
-  a test that builds every pipeline within Metal's limits, a 60-frame
-  smoke run of every scene, binding lists from naga, compact dev output,
-  a noise measurement per scene; (2) P1, the editing benchmark; (3) P2,
-  an error model with bounce light.
-- **Pitfalls:** cells' results vary run to run (a GPU race picks each
-  cell's first asker): repeat runs. Store whole `vec4`s into storage
-  (a component's store clobbers the others on Metal). The leak scene's
-  reference needs 32 bounces. A GPU hang logs the user out: try
-  dispatch-lengthening changes alone and short first. The user runs
-  `dist/Continuum Viewer.app`: rebuild it after viewer changes (copy
-  `target/release/viewer`, `strip -x`, `codesign --force --deep --sign
-  -`). `cargo fmt --all` and clippy (`-D warnings`) before pushing.
+- **Now:** proving the architecture for two uses (§3.9): lighting in
+  editors without baking, and simulation or synthetic data with a stated
+  error. Safety nets done (`docs/results/safety-nets.md`): binding lists
+  from naga, Metal-limit and pipeline tests, `smoke` (run it after any
+  shader or binding change), `noise` (A/A ratios per scene).
+- **Next:** (1) P1, the editing benchmark; (2) P2, an error model with
+  bounce light; (3) P3, the stress suite.
+- **Pitfalls:** settling from one cold start is noise: the same renderer
+  against itself reached 1.58× (field), 1.39× (clay Sponza; M37 G1's
+  1.288× miss lies inside it), 1.27× (room), and one side of a pair settles
+  up to 15% faster in small scenes: take the median of five or more starts
+  with sides swapped. The foliage's moving median varies 0.62–1.56× (more
+  passes). Store whole `vec4`s into storage. The leak scene's reference
+  needs 32 bounces. A GPU hang logs the user out: try dispatch-lengthening
+  changes alone and short first. The user runs `dist/Continuum
+  Viewer.app`: rebuild it after viewer changes. `cargo fmt --all` and
+  clippy (`-D warnings`) before pushing.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.

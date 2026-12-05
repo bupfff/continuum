@@ -16,25 +16,8 @@ use crate::stream::{
 };
 use crate::vcache::{PAGE_TEXELS, VirtualCache};
 use crate::{
-    COMPUTE_VISIBILITY_BINDINGS, CacheOptions, CacheStats, Camera, CameraUniform,
-    HW_EDGES_BINDINGS, HW_LAYERS_BINDINGS, HW_M13_CORNERS_BINDINGS, HW_VC_BAKE_INDIRECT_BINDINGS,
-    HW_VC_BAKE_INDIRECT_MOVERS_BINDINGS, HW_VC_BAKE_SKY_BINDINGS, HW_VC_BAKE_SKY_MOVERS_BINDINGS,
-    HW_VC_BAKE_WIDE_BINDINGS, HW_VC_CELLS_ARGS_BINDINGS, HW_VC_CELLS_BINDINGS,
-    HW_VC_ERROR_BOUNCE_BINDINGS, HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS, HW_VC_ERROR_SHARES_BINDINGS,
-    HW_VC_ERROR_SHARES_MOVERS_BINDINGS, HW_VC_LAG_RAYS_BINDINGS, HW_VC_SHADE_BINDINGS,
-    HW_VC_SHADE_EDGES_BINDINGS, HW_VISIBILITY_BINDINGS, HW_VISIBILITY_BLEND_BINDINGS,
-    HW_VISIBILITY_MOVERS_BINDINGS, InstancedScene, Light, LightGpu, M13_BIN_ARGS_BINDINGS,
-    M13_BIN_RAYS_BINDINGS, M13_BINS_BINDINGS, M13_CORNERS_TILES_BINDINGS, M13_COVERAGE_BINDINGS,
-    M13_MAPS_BINDINGS, M13_MISS_ARGS_BINDINGS, M13_NEAR_BINDINGS, M13_PAGE_ARGS_BINDINGS,
-    M13_PAGE_BAKE_BINDINGS, M13_PREP_BINDINGS, M13_REFERENCE_BINDINGS, M13_ROOTS_BINDINGS,
-    M13_SHADE_ARGS_BINDINGS, M13_SHADE_BACKGROUND_BINDINGS, M13_SHADE_MISSES_BINDINGS,
-    M13_SHADE_RAYS_BINDINGS, M13_TILES_BINDINGS, MaskConeKernel, RECT_LIGHT_BINDINGS, RectLight,
-    SceneTextures, VC_ARGS_BAKE_BINDINGS, VC_ARGS_BINDINGS, VC_ARGS_EDGES_BINDINGS,
-    VC_BAKE_BINDINGS, VC_BAKE_INDIRECT_BINDINGS, VC_BAKE_SKY_BINDINGS, VC_BOUNCE_BINDINGS,
-    VC_ERROR_PROBES_BINDINGS, VC_FILL_BINDINGS, VC_LEDGER_BINDINGS, VC_LEDGER_RESET_BINDINGS,
-    VC_SELF_BAKE_BINDINGS, VC_SHADE_BINDINGS, VC_SHADE_CONES_BINDINGS, VC_SHADE_EDGES_BINDINGS,
-    VC_STALE_BINDINGS, VC_STALE_TEXELS_BINDINGS, VC_UPDATE_BINDINGS, camera_uniform,
-    uniform_buffer,
+    CacheOptions, CacheStats, Camera, CameraUniform, InstancedScene, Light, LightGpu,
+    MaskConeKernel, RectLight, SceneTextures, camera_uniform, uniform_buffer,
 };
 
 /// Where a frame's time goes (see [`InstancedRenderer::frame_profiled`]).
@@ -588,6 +571,9 @@ pub struct InstancedRenderer {
     passes: Vec<(wgpu::ComputePipeline, Vec<u32>)>,
     /// The camera passes' entry points (diagnostics: profiles).
     pass_names: Vec<&'static str>,
+    /// Every pipeline's bindings (naga's analysis, through the kernel), for
+    /// bind groups made where the kernel is out of reach (`targets`).
+    pipeline_bindings: Vec<(wgpu::ComputePipeline, Vec<u32>)>,
     /// How each camera pass is dispatched: a workgroup per 8×8 pixels; one
     /// thread (`vc_args_edges`); or from the dispatch arguments it wrote
     /// (`vc_shade_edges`, M10 gate 19).
@@ -1823,15 +1809,9 @@ impl InstancedRenderer {
             && !scene.sees_through();
         let visibility = hw.as_ref().map(|hw| {
             if hw.movers.is_some() {
-                (
-                    kernel.entry("hw_visibility_movers"),
-                    HW_VISIBILITY_MOVERS_BINDINGS.to_vec(),
-                )
+                kernel.pass("hw_visibility_movers")
             } else {
-                (
-                    kernel.entry("hw_visibility"),
-                    HW_VISIBILITY_BINDINGS.to_vec(),
-                )
+                kernel.pass("hw_visibility")
             }
         });
         // Silhouette rays through ray queries (M7 gate 4): with the cache's
@@ -1842,105 +1822,69 @@ impl InstancedRenderer {
         let blend = scene.sees_through();
         let hw_edges = cache.as_ref().is_some_and(|o| o.edge_rays || blend)
             && hw.as_ref().is_some_and(|hw| hw.movers.is_none());
-        let shade_bindings = |list: &[u32]| {
-            let mut keep = list.to_vec();
-            keep.push(31);
-            keep
-        };
         // The cache's shading with its reflection rays through ray queries
         // (not with movers, whose structure they do not trace).
         let hw_shade = hw.as_ref().is_some_and(|hw| hw.movers.is_none())
             && cache.as_ref().is_none_or(|o| o.hardware_shading);
         let shading = if hw_shade {
-            (kernel.entry("hw_vc_shade"), HW_VC_SHADE_BINDINGS.to_vec())
+            kernel.pass("hw_vc_shade")
         } else {
-            (kernel.entry("vc_shade"), VC_SHADE_BINDINGS.to_vec())
+            kernel.pass("vc_shade")
         };
         let shading_edges = if hw_shade {
-            (
-                kernel.entry("hw_vc_shade_edges"),
-                HW_VC_SHADE_EDGES_BINDINGS.to_vec(),
-            )
+            kernel.pass("hw_vc_shade_edges")
         } else {
-            (
-                kernel.entry("vc_shade_edges"),
-                VC_SHADE_EDGES_BINDINGS.to_vec(),
+            kernel.pass("vc_shade_edges")
+        };
+        // Passes are told apart by their entry points.
+        let is_shade = |p: &wgpu::ComputePipeline| {
+            matches!(kernel.pipeline_name(p), "vc_shade" | "hw_vc_shade")
+        };
+        let is_shade_edges = |p: &wgpu::ComputePipeline| {
+            matches!(
+                kernel.pipeline_name(p),
+                "vc_shade_edges" | "hw_vc_shade_edges"
             )
         };
-        let is_shade = |b: &[u32]| b == VC_SHADE_BINDINGS || b == HW_VC_SHADE_BINDINGS;
-        let is_shade_edges =
-            |b: &[u32]| b == VC_SHADE_EDGES_BINDINGS || b == HW_VC_SHADE_EDGES_BINDINGS;
         let mut passes = match (cache.is_some(), visibility) {
             // M13: the scalar coverage walk in its own entry point (profile
             // stage 14), so it does not run at the pixel-cone entry's
             // occupancy.
             (false, _) if pixel_cones && matches!(kernel.profile_stage.get(), 17 | 18 | 20) => {
                 vec![
-                    (kernel.entry("hw_m13_prep"), M13_PREP_BINDINGS.to_vec()),
-                    (
-                        kernel.entry("hw_m13_tile_roots"),
-                        M13_ROOTS_BINDINGS.to_vec(),
-                    ),
+                    kernel.pass("hw_m13_prep"),
+                    kernel.pass("hw_m13_tile_roots"),
                     // After the roots: corners only in tiles that may hold a
                     // large instance (M13 gate 8).
-                    (
-                        kernel.entry("hw_m13_corners_tiles"),
-                        M13_CORNERS_TILES_BINDINGS.to_vec(),
-                    ),
-                    (kernel.entry("hw_m13_bins"), M13_BINS_BINDINGS.to_vec()),
-                    (
-                        kernel.entry("hw_m13_bin_args"),
-                        M13_BIN_ARGS_BINDINGS.to_vec(),
-                    ),
-                    (
-                        kernel.entry("hw_m13_bin_rays"),
-                        M13_BIN_RAYS_BINDINGS.to_vec(),
-                    ),
-                    (
-                        kernel.entry("hw_m13_shade_args"),
-                        M13_SHADE_ARGS_BINDINGS.to_vec(),
-                    ),
-                    (
-                        kernel.entry("hw_m13_shade_rays"),
-                        M13_SHADE_RAYS_BINDINGS.to_vec(),
-                    ),
+                    kernel.pass("hw_m13_corners_tiles"),
+                    kernel.pass("hw_m13_bins"),
+                    kernel.pass("hw_m13_bin_args"),
+                    kernel.pass("hw_m13_bin_rays"),
+                    kernel.pass("hw_m13_shade_args"),
+                    kernel.pass("hw_m13_shade_rays"),
                     // M13 appearance, third (development, off): backgrounds'
                     // bins from the sun's cache where their corners disagree
                     // (`hw_m13_shade_background`, `hw_m13_miss_args`,
                     // `hw_m13_shade_misses`; G10_BG_SHADOWS in the shader).
-                    (kernel.entry("hw_m13_tiles"), M13_TILES_BINDINGS.to_vec()),
-                    (
-                        kernel.entry("hw_m13_page_args"),
-                        M13_PAGE_ARGS_BINDINGS.to_vec(),
-                    ),
-                    (
-                        kernel.entry("hw_m13_page_bake"),
-                        M13_PAGE_BAKE_BINDINGS.to_vec(),
-                    ),
+                    kernel.pass("hw_m13_tiles"),
+                    kernel.pass("hw_m13_page_args"),
+                    kernel.pass("hw_m13_page_bake"),
                 ]
             }
-            (false, _) if pixel_cones && kernel.profile_stage.get() == 19 => vec![(
-                kernel.entry("hw_m13_reference"),
-                M13_REFERENCE_BINDINGS.to_vec(),
-            )],
-            (false, _) if pixel_cones && kernel.profile_stage.get() == 16 => vec![
-                (
-                    kernel.entry("hw_m13_corners"),
-                    HW_M13_CORNERS_BINDINGS.to_vec(),
-                ),
-                (kernel.entry("hw_m13_near"), M13_NEAR_BINDINGS.to_vec()),
-            ],
+            (false, _) if pixel_cones && kernel.profile_stage.get() == 19 => {
+                vec![kernel.pass("hw_m13_reference")]
+            }
+            (false, _) if pixel_cones && kernel.profile_stage.get() == 16 => {
+                vec![kernel.pass("hw_m13_corners"), kernel.pass("hw_m13_near")]
+            }
             (false, _) if pixel_cones && kernel.profile_stage.get() == 15 => {
-                vec![(
-                    kernel.entry("m13_coverage_maps"),
-                    M13_MAPS_BINDINGS.to_vec(),
-                )]
+                vec![kernel.pass("m13_coverage_maps")]
             }
             (false, _) if pixel_cones && kernel.profile_stage.get() == 14 => {
-                vec![(kernel.entry("m13_coverage"), M13_COVERAGE_BINDINGS.to_vec())]
+                vec![kernel.pass("m13_coverage")]
             }
             (false, _) if pixel_cones => {
-                vec![(kernel.entry("render_cones"), RECT_LIGHT_BINDINGS.to_vec())]
+                vec![kernel.pass("render_cones")]
             }
             // M13 gate 12 (development): the sub-pixel pass lit by the cache:
             // the passes that shade from the variant module, every binding
@@ -1971,54 +1915,34 @@ impl InstancedRenderer {
                     lit("hw_m13_page_bake"),
                 ]
             }
-            (true, _) if pixel_cones => vec![(
-                kernel.entry("vc_shade_cones"),
-                VC_SHADE_CONES_BINDINGS.to_vec(),
-            )],
-            (false, Some(v)) => vec![
-                v,
-                (kernel.entry("shade"), shade_bindings(RECT_LIGHT_BINDINGS)),
-            ],
-            (false, None) => vec![(kernel.entry("render"), RECT_LIGHT_BINDINGS.to_vec())],
+            (true, _) if pixel_cones => vec![kernel.pass("vc_shade_cones")],
+            (false, Some(v)) => vec![v, kernel.pass("shade")],
+            (false, None) => vec![kernel.pass("render")],
             (true, Some(v)) if hw_edges => {
                 // With blending, the visibility pass lists the layers behind
                 // blended hits (M10 gate 19); `hw_edges` runs for
                 // silhouette rays alone.
                 let mut list = vec![if blend {
-                    (
-                        kernel.entry("hw_visibility_blend"),
-                        HW_VISIBILITY_BLEND_BINDINGS.to_vec(),
-                    )
+                    kernel.pass("hw_visibility_blend")
                 } else {
                     v
                 }];
                 if cache.as_ref().is_some_and(|o| o.edge_rays) {
-                    list.push((kernel.entry("hw_edges"), HW_EDGES_BINDINGS.to_vec()));
+                    list.push(kernel.pass("hw_edges"));
                 }
                 if blend {
                     // The layers behind see-through hits, for the records
                     // listed so far (M16 gate 3).
-                    list.push((
-                        kernel.entry("vc_args_edges"),
-                        VC_ARGS_EDGES_BINDINGS.to_vec(),
-                    ));
-                    list.push((kernel.entry("hw_layers"), HW_LAYERS_BINDINGS.to_vec()));
+                    list.push(kernel.pass("vc_args_edges"));
+                    list.push(kernel.pass("hw_layers"));
                 }
                 list.push(shading.clone());
-                list.push((
-                    kernel.entry("vc_args_edges"),
-                    VC_ARGS_EDGES_BINDINGS.to_vec(),
-                ));
+                list.push(kernel.pass("vc_args_edges"));
                 list.push(shading_edges.clone());
                 list
             }
             (true, v) => vec![
-                v.unwrap_or_else(|| {
-                    (
-                        kernel.entry("visibility"),
-                        COMPUTE_VISIBILITY_BINDINGS.to_vec(),
-                    )
-                }),
+                v.unwrap_or_else(|| kernel.pass("visibility")),
                 shading.clone(),
             ],
         };
@@ -2029,10 +1953,7 @@ impl InstancedRenderer {
             && !pixel_cones
             && hw.as_ref().is_some_and(|hw| hw.movers.is_some());
         if lag_rays {
-            passes.push((
-                kernel.entry("hw_vc_lag_rays"),
-                HW_VC_LAG_RAYS_BINDINGS.to_vec(),
-            ));
+            passes.push(kernel.pass("hw_vc_lag_rays"));
         }
         // The error while flying, reported (M4 gate 13), and the error-first
         // dial's estimate (M30): probe pixels after shading, through ray
@@ -2044,34 +1965,19 @@ impl InstancedRenderer {
             && let Some(hw) = hw.as_ref()
         {
             passes.push(if hw.movers.is_some() {
-                (
-                    kernel.entry("hw_vc_error_shares_movers"),
-                    HW_VC_ERROR_SHARES_MOVERS_BINDINGS.to_vec(),
-                )
+                kernel.pass("hw_vc_error_shares_movers")
             } else {
-                (
-                    kernel.entry("hw_vc_error_shares"),
-                    HW_VC_ERROR_SHARES_BINDINGS.to_vec(),
-                )
+                kernel.pass("hw_vc_error_shares")
             });
             // Bounce light at the probes' points (M30).
             if cache.as_ref().is_some_and(|o| o.indirect) {
                 passes.push(if hw.movers.is_some() {
-                    (
-                        kernel.entry("hw_vc_error_bounce_movers"),
-                        HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS.to_vec(),
-                    )
+                    kernel.pass("hw_vc_error_bounce_movers")
                 } else {
-                    (
-                        kernel.entry("hw_vc_error_bounce"),
-                        HW_VC_ERROR_BOUNCE_BINDINGS.to_vec(),
-                    )
+                    kernel.pass("hw_vc_error_bounce")
                 });
             }
-            passes.push((
-                kernel.entry("vc_error_probes"),
-                VC_ERROR_PROBES_BINDINGS.to_vec(),
-            ));
+            passes.push(kernel.pass("vc_error_probes"));
         }
         let m13_lit = cache.is_some() && pixel_cones && kernel.profile_stage.get() == 20;
         let mut camera_dispatch: Vec<CameraDispatch> = if m13_lit {
@@ -2102,30 +2008,27 @@ impl InstancedRenderer {
         } else {
             passes
                 .iter()
-                .map(|(_, bindings)| match bindings.as_slice() {
-                    b if b == HW_VC_LAG_RAYS_BINDINGS => CameraDispatch::Lag,
-                    b if b == HW_VC_ERROR_SHARES_BINDINGS
-                        || b == HW_VC_ERROR_SHARES_MOVERS_BINDINGS
-                        || b == HW_VC_ERROR_BOUNCE_BINDINGS
-                        || b == HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS =>
-                    {
-                        CameraDispatch::ProbeGroups
-                    }
-                    b if b == VC_ERROR_PROBES_BINDINGS => CameraDispatch::Probes,
-                    b if b == VC_ARGS_EDGES_BINDINGS => CameraDispatch::One,
-                    b if is_shade_edges(b) => CameraDispatch::Listed,
-                    b if b == HW_LAYERS_BINDINGS => CameraDispatch::Listed,
-                    b if b == M13_ROOTS_BINDINGS => CameraDispatch::Tiles,
-                    b if b == M13_BIN_ARGS_BINDINGS => CameraDispatch::One,
-                    b if b == M13_BIN_RAYS_BINDINGS => CameraDispatch::M13Rays,
-                    b if b == M13_SHADE_ARGS_BINDINGS => CameraDispatch::One,
-                    b if b == M13_SHADE_RAYS_BINDINGS => CameraDispatch::M13Rays,
-                    b if b == M13_SHADE_BACKGROUND_BINDINGS => CameraDispatch::M13Args(16),
-                    b if b == M13_MISS_ARGS_BINDINGS => CameraDispatch::One,
-                    b if b == M13_SHADE_MISSES_BINDINGS => CameraDispatch::M13Args(32),
-                    b if b == M13_PAGE_ARGS_BINDINGS => CameraDispatch::One,
-                    b if b == M13_PAGE_BAKE_BINDINGS => CameraDispatch::M13Pages,
-                    b if b == M13_PREP_BINDINGS => CameraDispatch::Prep,
+                .map(|(p, _)| match kernel.pipeline_name(p) {
+                    "hw_vc_lag_rays" => CameraDispatch::Lag,
+                    "hw_vc_error_shares"
+                    | "hw_vc_error_shares_movers"
+                    | "hw_vc_error_bounce"
+                    | "hw_vc_error_bounce_movers" => CameraDispatch::ProbeGroups,
+                    "vc_error_probes" => CameraDispatch::Probes,
+                    "vc_args_edges" => CameraDispatch::One,
+                    "vc_shade_edges" | "hw_vc_shade_edges" => CameraDispatch::Listed,
+                    "hw_layers" => CameraDispatch::Listed,
+                    "hw_m13_tile_roots" => CameraDispatch::Tiles,
+                    "hw_m13_bin_args" => CameraDispatch::One,
+                    "hw_m13_bin_rays" => CameraDispatch::M13Rays,
+                    "hw_m13_shade_args" => CameraDispatch::One,
+                    "hw_m13_shade_rays" => CameraDispatch::M13Rays,
+                    "hw_m13_shade_background" => CameraDispatch::M13Args(16),
+                    "hw_m13_miss_args" => CameraDispatch::One,
+                    "hw_m13_shade_misses" => CameraDispatch::M13Args(32),
+                    "hw_m13_page_args" => CameraDispatch::One,
+                    "hw_m13_page_bake" => CameraDispatch::M13Pages,
+                    "hw_m13_prep" => CameraDispatch::Prep,
                     _ => CameraDispatch::Screen,
                 })
                 .collect()
@@ -2136,19 +2039,18 @@ impl InstancedRenderer {
         let aa = cache.as_ref().is_some_and(|o| o.anti_aliasing)
             && hw.is_some()
             && !pixel_cones
-            && passes.iter().any(|(_, keep)| is_shade(keep));
+            && passes.iter().any(|(p, _)| is_shade(p));
         if aa {
-            let pass =
-                |name: &'static str| (kernel.entry(name), kernel.entry_bindings(name, false));
+            let pass = |name: &'static str| kernel.pass(name);
             let shade = passes
                 .iter()
-                .position(|(_, keep)| is_shade(keep))
+                .position(|(p, _)| is_shade(p))
                 .expect("a shading pass");
             passes.insert(shade, pass("hw_aa_list"));
             camera_dispatch.insert(shade, CameraDispatch::Screen);
             let after = passes
                 .iter()
-                .rposition(|(_, keep)| is_shade(keep) || is_shade_edges(keep))
+                .rposition(|(p, _)| is_shade(p) || is_shade_edges(p))
                 .expect("a shading pass")
                 + 1;
             let movers = hw.as_ref().is_some_and(|hw| hw.movers.is_some());
@@ -2191,11 +2093,11 @@ impl InstancedRenderer {
         let fog = cache.as_ref().is_some_and(|o| o.fog.is_some())
             && hw.as_ref().is_some_and(|hw| hw.movers.is_none())
             && !pixel_cones
-            && passes.iter().any(|(_, keep)| is_shade(keep));
+            && passes.iter().any(|(p, _)| is_shade(p));
         if fog {
             let at = passes
                 .iter()
-                .position(|(_, keep)| keep.as_slice() == HW_VC_ERROR_SHARES_BINDINGS)
+                .position(|(p, _)| kernel.pipeline_name(p) == "hw_vc_error_shares")
                 .unwrap_or(passes.len());
             for (k, (name, dispatch)) in [
                 ("hw_fog_visibility", CameraDispatch::FogGrid),
@@ -2339,6 +2241,7 @@ impl InstancedRenderer {
             last_submission: None,
             passes,
             pass_names,
+            pipeline_bindings: kernel.pipeline_bindings(),
             camera_dispatch,
             hw,
             display_bind: display_bind(
@@ -2496,7 +2399,7 @@ impl InstancedRenderer {
             &all,
             &[],
             None,
-            VC_SELF_BAKE_BINDINGS,
+            &kernel.entry_bindings("vc_self_bake", false),
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -2664,6 +2567,15 @@ impl InstancedRenderer {
     }
 
     /// (Re)creates the per-resolution buffers and every bind group.
+    /// The bindings of one of this renderer's pipelines.
+    fn keep_of(&self, pipeline: &wgpu::ComputePipeline) -> &[u32] {
+        self.pipeline_bindings
+            .iter()
+            .find(|(p, _)| p == pipeline)
+            .map(|(_, keep)| keep.as_slice())
+            .expect("a pipeline of this renderer")
+    }
+
     fn targets(&mut self) {
         let device = &self.device;
         let (width, height) = (self.width, self.height);
@@ -2810,9 +2722,9 @@ impl InstancedRenderer {
             all.push((103, shaded));
         }
         self.m13_timer = (self
-            .passes
+            .pass_names
             .iter()
-            .any(|(_, keep)| keep.as_slice() == M13_PAGE_BAKE_BINDINGS)
+            .any(|n| matches!(*n, "hw_m13_page_bake" | "vc:hw_m13_page_bake"))
             && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
         .then(|| {
             let buffer = |label, usage| {
@@ -2863,90 +2775,43 @@ impl InstancedRenderer {
             let binds: Vec<wgpu::BindGroup> = cache
                 .passes
                 .iter()
-                .zip([
-                    VC_UPDATE_BINDINGS,
-                    VC_BAKE_BINDINGS,
-                    if cache.sky_hw && cache.has_movers {
-                        HW_VC_BAKE_SKY_MOVERS_BINDINGS
-                    } else if cache.sky_hw {
-                        HW_VC_BAKE_SKY_BINDINGS
-                    } else {
-                        VC_BAKE_SKY_BINDINGS
-                    },
-                    VC_FILL_BINDINGS,
-                ])
                 .enumerate()
-                .map(|(k, (pipeline, keep))| {
+                .map(|(k, pipeline)| {
                     let tl: &[_] = if k == 2 && cache.sky_hw { &tlas } else { &[] };
-                    bind_group(device, pipeline, &all, tl, None, keep)
+                    bind_group(device, pipeline, &all, tl, None, self.keep_of(pipeline))
                 })
                 .collect();
             let movers: Option<Vec<wgpu::BindGroup>> = cache.movers.as_ref().map(|(passes, _)| {
                 passes
                     .iter()
-                    .zip([
-                        VC_STALE_BINDINGS,
-                        VC_ARGS_BINDINGS,
-                        VC_STALE_TEXELS_BINDINGS,
-                        VC_ARGS_BAKE_BINDINGS,
-                        VC_LEDGER_RESET_BINDINGS,
-                        VC_LEDGER_BINDINGS,
-                        VC_BOUNCE_BINDINGS,
-                    ])
-                    .map(|(pipeline, keep)| bind_group(device, pipeline, &all, &[], None, keep))
+                    .map(|pipeline| {
+                        bind_group(device, pipeline, &all, &[], None, self.keep_of(pipeline))
+                    })
                     .collect()
             });
             (binds, movers)
         });
         let bounce_bind = self.cache.as_ref().and_then(|cache| {
             cache.indirect.as_ref().map(|(pipeline, _)| {
-                if cache.indirect_hw {
-                    bind_group(
-                        device,
-                        pipeline,
-                        &all,
-                        &tlas,
-                        Some(&self.textures),
-                        if cache.has_movers {
-                            HW_VC_BAKE_INDIRECT_MOVERS_BINDINGS
-                        } else {
-                            HW_VC_BAKE_INDIRECT_BINDINGS
-                        },
-                    )
-                } else {
-                    bind_group(
-                        device,
-                        pipeline,
-                        &all,
-                        &[],
-                        Some(&self.textures),
-                        VC_BAKE_INDIRECT_BINDINGS,
-                    )
-                }
+                let tl: &[_] = if cache.indirect_hw { &tlas } else { &[] };
+                bind_group(
+                    device,
+                    pipeline,
+                    &all,
+                    tl,
+                    Some(&self.textures),
+                    self.keep_of(pipeline),
+                )
             })
         });
         let wide_bind = self.cache.as_ref().and_then(|cache| {
             cache.wide.as_ref().map(|(pipeline, _)| {
-                bind_group(
-                    device,
-                    pipeline,
-                    &all,
-                    &tlas,
-                    None,
-                    HW_VC_BAKE_WIDE_BINDINGS,
-                )
+                bind_group(device, pipeline, &all, &tlas, None, self.keep_of(pipeline))
             })
         });
         let area_bind = self.cache.as_ref().and_then(|cache| {
             cache.area.as_ref().map(|(pipeline, _)| {
-                bind_group(
-                    device,
-                    pipeline,
-                    &all,
-                    &tlas,
-                    None,
-                    HW_VC_BAKE_WIDE_BINDINGS,
-                )
+                bind_group(device, pipeline, &all, &tlas, None, self.keep_of(pipeline))
             })
         });
         let cells_bind = self.cache.as_ref().and_then(|cache| {
@@ -2958,7 +2823,7 @@ impl InstancedRenderer {
                         &all,
                         &[],
                         None,
-                        HW_VC_CELLS_ARGS_BINDINGS,
+                        self.keep_of(&pipelines[0]),
                     ),
                     bind_group(
                         device,
@@ -2966,7 +2831,7 @@ impl InstancedRenderer {
                         &all,
                         &tlas,
                         Some(&self.textures),
-                        HW_VC_CELLS_BINDINGS,
+                        self.keep_of(&pipelines[1]),
                     ),
                 ]
             })
@@ -3123,13 +2988,13 @@ impl InstancedRenderer {
             .as_ref()
             .and_then(|c| c.state.timer.as_ref())
             .map(|t| &t.set);
-        let (_, keep) = &self.passes[k];
+        let name = self.pass_names[k];
         // M13 gate 7: each page pass's span (queries 0–1 the arguments, 2–3
         // the bakes).
         let page_writes = self.m13_timer.as_ref().and_then(|(query_set, ..)| {
-            let first = if keep.as_slice() == M13_PAGE_ARGS_BINDINGS {
+            let first = if name.ends_with("hw_m13_page_args") {
                 0
-            } else if keep.as_slice() == M13_PAGE_BAKE_BINDINGS {
+            } else if name.ends_with("hw_m13_page_bake") {
                 2
             } else {
                 return None;

@@ -75,3 +75,12 @@ the machine warm, A's own frames moving between runs by up to 25%):
    Bounce light in that rehearsal: clay Sponza 33.99% → 9.74%, Sponza
    20.73% → 19.58%, the room 5.79% → 2.32%, the field 2.59% → 2.25%; the
    other five within ±0.05 points. The gate was run on that evidence.
+
+## Later: the miss against the noise (2026-12-04)
+
+`noise` (`docs/results/safety-nets.md`) measured clay Sponza's settling
+with the same renderer on both sides, three times from cold: 1.057–1.387×.
+The gate's 1.288× from one start lies inside that range: this criterion,
+as measured, could not tell the two sides apart. The result stands (no
+re-run); a later gate on cells' settling takes the median of five or more
+starts with sides swapped.

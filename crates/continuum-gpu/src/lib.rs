@@ -19,6 +19,7 @@
 
 #![warn(missing_docs)]
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -77,6 +78,10 @@ pub struct MaskConeKernel {
     /// The hardware-ray module with the sub-pixel pass's large hits lit by
     /// the lighting cache (M13 gate 12), built when first needed.
     hw_vc_module: std::cell::OnceCell<wgpu::ShaderModule>,
+    /// Naga's analysis of each module's entry points (the compute module,
+    /// the hardware-ray module, its variant lit by the cache), made on first
+    /// use: every pipeline's binding list comes from here.
+    bindings: [std::cell::OnceCell<HashMap<String, EntryBindings>>; 3],
     /// Pipeline-overridable constants: workgroup stacks, work counters.
     workgroup_stacks: bool,
     count_work: bool,
@@ -802,15 +807,6 @@ impl RectLight {
     }
 }
 
-/// Bindings the `render` entry point uses (render_frame filters the scene's
-/// buffers to these when a lightmap provides more).
-const RENDER_BINDINGS: &[u32] = &[
-    0, 2, 3, 5, 6, 7, 8, 9, 10, 24, 25, 26, 29, 30, 52, 55, 56, 57, 58,
-];
-
-/// The same list, for other modules.
-pub(crate) const RECT_LIGHT_BINDINGS: &[u32] = RENDER_BINDINGS;
-
 /// Which of the scene's bindings a pipeline uses.
 type KeepBinding = Box<dyn Fn(u32) -> bool>;
 
@@ -908,198 +904,12 @@ const HW_ENTRY_POINTS: &[&str] = &[
     "hw_aa_scatter",
 ];
 
-/// Bindings the `visibility` pass uses.
-const VISIBILITY_BINDINGS: &[u32] = &[0, 2, 3, 6, 9, 10, 25, 26, 30, 31, 52];
-
-/// Bindings the hardware `hw_visibility` pass uses (32: the acceleration structure).
-pub(crate) const HW_VISIBILITY_BINDINGS: &[u32] = &[2, 3, 6, 30, 31, 32, 52];
-/// `hw_visibility_movers` adds the movers' acceleration structure (59).
-pub(crate) const HW_VISIBILITY_MOVERS_BINDINGS: &[u32] = &[2, 3, 6, 30, 31, 32, 52, 59];
-/// `hw_edges` (M7 gate 4): silhouette rays through ray queries.
-pub(crate) const HW_EDGES_BINDINGS: &[u32] = &[2, 3, 6, 30, 31, 32, 41, 42, 55, 56, 57, 58, 76, 81];
-/// `m13_coverage` (M13): the scalar coverage walk alone.
-pub(crate) const M13_COVERAGE_BINDINGS: &[u32] = &[0, 2, 3, 6, 7, 9, 10, 25, 26, 29, 30];
-/// `m13_coverage_maps` (M13 gate 3): with the coverage maps (82).
-pub(crate) const M13_MAPS_BINDINGS: &[u32] = &[0, 2, 3, 6, 7, 9, 10, 25, 26, 29, 30, 82];
-/// M13 gate 4: the corner rays (`hw_m13_corners`), and the coverage pass
-/// after them (`m13_coverage_near`); gate 5's bin rays (`hw_m13_bins`).
-pub(crate) const HW_M13_CORNERS_BINDINGS: &[u32] = &[2, 3, 6, 30, 31, 32, 82];
-pub(crate) const M13_NEAR_BINDINGS: &[u32] = &[0, 2, 3, 6, 7, 9, 10, 25, 26, 29, 30, 31, 32, 82];
-/// M13 gate 5: the tile pass after the corner rays, with the maps' texture
-/// (85) and sampler (86).
-pub(crate) const M13_TILES_BINDINGS: &[u32] = &[
-    0, 6, 7, 8, 9, 10, 29, 52, 85, 86, 87, 88, 90, 91, 92, 94, 95, 96, 97, 98, 100, 102, 103,
-];
-/// M13 gate 6: the coverage pages' bakes after the pixels' pass, and their
-/// dispatch.
-pub(crate) const M13_PAGE_ARGS_BINDINGS: &[u32] = &[6, 91, 92, 93, 94];
-/// M13 gate 9: the reference, one shaded ray a pixel at its sample offset.
-pub(crate) const M13_REFERENCE_BINDINGS: &[u32] =
-    &[2, 3, 6, 7, 8, 24, 30, 32, 52, 55, 56, 57, 58, 104];
-/// M13 gate 8: the corner rays after the roots pass, in tiles that may hold
-/// a large instance.
-pub(crate) const M13_CORNERS_TILES_BINDINGS: &[u32] = &[
-    2, 3, 6, 8, 24, 30, 31, 32, 52, 55, 56, 57, 58, 87, 90, 92, 96, 101, 102, 104,
-];
-/// M13 gate 8: the once-a-frame pass: page records, the nodes' projections
-/// and instance records, one invocation per page, node and object.
-pub(crate) const M13_PREP_BINDINGS: &[u32] = &[6, 8, 9, 32, 52, 90, 91, 92, 94, 96, 97, 98, 104];
-pub(crate) const M13_PAGE_BAKE_BINDINGS: &[u32] = &[
-    2, 3, 6, 8, 9, 24, 30, 32, 52, 55, 56, 57, 58, 91, 92, 94, 95, 101, 104,
-];
 /// M13 gate 6's coverage pages: the pool, the requests' list, the state's
 /// counters, and the pages baked a frame by default.
 pub(crate) const M13_PAGE_POOL: usize = 8_192;
 pub(crate) const M13_PAGE_REQUESTS: usize = 4_096;
 pub(crate) const M13_PAGE_META: usize = 32;
 pub(crate) const M13_PAGE_BUDGET: u32 = 64;
-/// M13 gate 5: the roots pass, one invocation per tile listing the subtree
-/// roots its pixels walk (87); it also restarts the bin rays' list (88).
-pub(crate) const M13_ROOTS_BINDINGS: &[u32] = &[6, 9, 52, 87, 88, 91, 92, 97, 98, 99];
-/// M13 gate 5: the pixels covered by their corners, and the list of those
-/// tracing bin rays (88); the list's dispatch arguments; the rays.
-pub(crate) const M13_BINS_BINDINGS: &[u32] = &[
-    2, 3, 6, 8, 24, 30, 31, 32, 52, 55, 56, 57, 58, 88, 92, 96, 101, 102, 103, 104,
-];
-pub(crate) const M13_BIN_ARGS_BINDINGS: &[u32] = &[88, 89];
-/// M13 gate 10 (development): bins shaded one by one where a pixel's
-/// corners do not suffice: the list of pixels, its arguments, the bins.
-pub(crate) const M13_SHADE_ARGS_BINDINGS: &[u32] = &[88, 89, 92];
-/// M13 appearance, third: backgrounds' bins from the sun's cache (no rays),
-/// the misses' arguments, the misses.
-pub(crate) const M13_SHADE_BACKGROUND_BINDINGS: &[u32] = &[6, 52, 88, 102, 103, 104];
-pub(crate) const M13_MISS_ARGS_BINDINGS: &[u32] = &[89, 88];
-pub(crate) const M13_SHADE_MISSES_BINDINGS: &[u32] = &[6, 32, 52, 88, 102, 103, 104];
-pub(crate) const M13_SHADE_RAYS_BINDINGS: &[u32] = &[
-    2, 3, 6, 8, 24, 30, 32, 52, 55, 56, 57, 58, 88, 92, 102, 103, 104,
-];
-pub(crate) const M13_BIN_RAYS_BINDINGS: &[u32] = &[
-    2, 3, 6, 8, 24, 30, 32, 52, 55, 56, 57, 58, 88, 92, 96, 102, 103, 104,
-];
-/// `hw_visibility_blend` (M10 gate 19): visibility, listing the layers
-/// behind alpha-blended hits.
-pub(crate) const HW_VISIBILITY_BLEND_BINDINGS: &[u32] = &[2, 3, 6, 30, 31, 32, 42, 52, 76, 81];
-/// `hw_layers` (M16 gate 3): the layers behind see-through hits, traced for
-/// the records the visibility pass listed.
-pub(crate) const HW_LAYERS_BINDINGS: &[u32] =
-    &[2, 3, 6, 24, 30, 32, 42, 55, 56, 57, 58, 76, 81, 111];
-/// `vc_args_edges` (M10 gate 19): `vc_shade_edges`'s dispatch from the
-/// list's count.
-pub(crate) const VC_ARGS_EDGES_BINDINGS: &[u32] = &[42, 66, 81];
-
-/// Bindings of the lighting cache's passes.
-pub(crate) const VC_UPDATE_BINDINGS: &[u32] = &[36, 41, 44];
-pub(crate) const VC_BAKE_BINDINGS: &[u32] = &[
-    0, 2, 3, 5, 9, 10, 23, 24, 25, 26, 29, 30, 33, 34, 54, 37, 38, 41, 42, 43, 52, 62, 64, 68, 69,
-    70, 75, 83, 117,
-];
-pub(crate) const VC_BAKE_SKY_BINDINGS: &[u32] = &[
-    0, 2, 3, 5, 9, 10, 23, 24, 25, 26, 29, 30, 33, 34, 54, 38, 41, 42, 46, 47, 49, 51, 62, 64, 75,
-    83,
-];
-pub(crate) const VC_SELF_BAKE_BINDINGS: &[u32] =
-    &[0, 2, 3, 5, 23, 24, 25, 26, 29, 30, 33, 34, 54, 49, 50, 51];
-pub(crate) const VC_FILL_BINDINGS: &[u32] = &[
-    3, 30, 33, 37, 38, 40, 41, 46, 47, 48, 61, 62, 63, 64, 73, 77, 116,
-];
-pub(crate) const VC_SHADE_BINDINGS: &[u32] = &[
-    79, 0, 2, 3, 6, 7, 8, 9, 10, 23, 24, 25, 26, 30, 31, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52,
-    55, 56, 57, 58, 62, 73, 76,
-];
-/// `hw_vc_shade`: `vc_shade` with its reflection rays through ray queries:
-/// no compute hierarchy (9, 10, 25, 26), the acceleration structure (32).
-pub(crate) const HW_VC_SHADE_BINDINGS: &[u32] = &[
-    0, 2, 3, 6, 7, 8, 23, 24, 30, 31, 32, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55, 56, 57, 58,
-    62, 73, 76, 79, 119, 120,
-];
-/// `hw_vc_shade_edges`: `vc_shade_edges` likewise.
-pub(crate) const HW_VC_SHADE_EDGES_BINDINGS: &[u32] = &[
-    0, 2, 3, 6, 7, 8, 23, 24, 30, 32, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55, 56, 57, 58, 62,
-    73, 76, 79, 81, 119, 120,
-];
-/// `vc_shade_edges` (M7 gate 4): the cache's shading of listed edge
-/// pixels.
-pub(crate) const VC_SHADE_EDGES_BINDINGS: &[u32] = &[
-    79, 0, 2, 3, 6, 7, 8, 9, 10, 23, 24, 25, 26, 30, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55,
-    56, 57, 58, 62, 73, 76, 81,
-];
-/// Bounce light's samples through hardware ray queries (M14 gate 10): no
-/// compute hierarchy (0, 9, 10, 25, 26), the acceleration structure (32).
-pub(crate) const HW_VC_BAKE_INDIRECT_BINDINGS: &[u32] = &[
-    0, 2, 3, 8, 23, 24, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 52, 54, 55, 56, 57, 58,
-    64, 73, 74, 75,
-];
-/// The same with movers (M22): their structure too.
-pub(crate) const HW_VC_BAKE_INDIRECT_MOVERS_BINDINGS: &[u32] = &[
-    0, 2, 3, 8, 23, 24, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 52, 54, 55, 56, 57, 58,
-    59, 64, 73, 74, 75,
-];
-/// Sky samples through hardware ray queries (M5 gate 13).
-pub(crate) const HW_VC_BAKE_SKY_BINDINGS: &[u32] =
-    &[2, 3, 23, 24, 30, 32, 33, 34, 38, 41, 46, 47, 54, 64];
-/// The same with movers: their structure too.
-pub(crate) const HW_VC_BAKE_SKY_MOVERS_BINDINGS: &[u32] =
-    &[2, 3, 23, 24, 30, 32, 33, 34, 38, 41, 46, 47, 54, 59, 64];
-/// Rays to wide lights (M5 gate 15).
-pub(crate) const HW_VC_BAKE_WIDE_BINDINGS: &[u32] =
-    &[2, 3, 23, 24, 30, 32, 33, 34, 37, 38, 41, 43, 52, 54, 117];
-/// World-space bounce cells (M35): the gather's sizing, and the gather.
-pub(crate) const HW_VC_CELLS_ARGS_BINDINGS: &[u32] = &[41, 119];
-pub(crate) const HW_VC_CELLS_BINDINGS: &[u32] =
-    &[0, 2, 3, 6, 8, 24, 30, 32, 41, 52, 55, 56, 57, 58, 119, 120];
-/// Deforming objects' shadows by rays (M33).
-pub(crate) const HW_VC_LAG_RAYS_BINDINGS: &[u32] = &[
-    0, 2, 3, 6, 7, 8, 23, 24, 30, 31, 32, 33, 35, 36, 37, 40, 41, 52, 55, 56, 57, 58, 59, 62, 76,
-    79, 118,
-];
-/// The error while flying (M4 gate 13): each probe's exact shares (light
-/// cones through the compute hierarchy, sky rays through the acceleration
-/// structure, 32), then its shading with them (the cache's shading
-/// bindings and the probes, 84).
-pub(crate) const HW_VC_ERROR_SHARES_BINDINGS: &[u32] = &[2, 3, 6, 24, 30, 31, 32, 41, 52, 84];
-/// The same with movers (M30): their structure too.
-pub(crate) const HW_VC_ERROR_SHARES_MOVERS_BINDINGS: &[u32] =
-    &[2, 3, 6, 24, 30, 31, 32, 41, 52, 59, 84];
-pub(crate) const VC_ERROR_PROBES_BINDINGS: &[u32] = &[
-    79, 0, 2, 3, 6, 7, 8, 23, 24, 30, 31, 33, 35, 36, 37, 40, 41, 52, 55, 56, 57, 58, 62, 73, 76,
-    84,
-];
-/// Bounce light at the probes' points (M30), without and with movers.
-pub(crate) const HW_VC_ERROR_BOUNCE_BINDINGS: &[u32] = &[
-    0, 2, 3, 6, 8, 23, 24, 30, 31, 32, 33, 35, 36, 37, 41, 52, 55, 56, 57, 58, 73, 84,
-];
-pub(crate) const HW_VC_ERROR_BOUNCE_MOVERS_BINDINGS: &[u32] = &[
-    0, 2, 3, 6, 8, 23, 24, 30, 31, 32, 33, 35, 36, 37, 41, 52, 55, 56, 57, 58, 59, 73, 84,
-];
-/// Bounce light's samples (M10 gate 1).
-pub(crate) const VC_BAKE_INDIRECT_BINDINGS: &[u32] = &[
-    0, 2, 3, 8, 9, 10, 23, 24, 25, 26, 30, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 52, 54, 55,
-    56, 57, 58, 64, 73, 74, 75,
-];
-/// The movers' stale passes (M9) and the dispatch sizes after each.
-pub(crate) const VC_STALE_BINDINGS: &[u32] = &[
-    3, 30, 33, 38, 40, 41, 43, 46, 48, 52, 60, 61, 62, 63, 64, 65, 67, 77, 78,
-];
-/// Bounce light's ledger under movers (M22).
-pub(crate) const VC_BOUNCE_BINDINGS: &[u32] = &[3, 30, 40, 41, 60, 61, 62, 64, 78, 115, 116];
-pub(crate) const VC_ARGS_BINDINGS: &[u32] = &[64, 66, 67];
-pub(crate) const VC_STALE_TEXELS_BINDINGS: &[u32] = &[
-    2, 3, 23, 24, 30, 33, 34, 41, 43, 52, 54, 60, 61, 62, 63, 64, 65, 67,
-];
-pub(crate) const VC_ARGS_BAKE_BINDINGS: &[u32] = &[41, 46, 64, 66];
-/// Moving lights' ledger (M9 gate 2): fresh records for planned pages, and
-/// the per-frame check.
-pub(crate) const VC_LEDGER_RESET_BINDINGS: &[u32] = &[38, 41, 69, 72];
-pub(crate) const VC_LEDGER_BINDINGS: &[u32] =
-    &[3, 30, 38, 40, 41, 43, 52, 61, 62, 63, 64, 68, 69, 70, 72];
-/// Bindings of `vc_shade_cones`: the cache's shading with pixel cones for
-/// visibility (the scene's hierarchies instead of a visibility buffer).
-pub(crate) const VC_SHADE_CONES_BINDINGS: &[u32] = &[
-    0, 2, 3, 5, 6, 7, 8, 9, 10, 23, 24, 25, 26, 29, 30, 33, 35, 36, 37, 39, 40, 41, 42, 45, 52, 55,
-    56, 57, 58, 62, 73, 76, 79,
-];
-/// The compute `visibility` pass's bindings, for other modules.
-pub(crate) const COMPUTE_VISIBILITY_BINDINGS: &[u32] = VISIBILITY_BINDINGS;
 
 /// What Continuum asks of a device: the adapter's limits, and ray queries (an
 /// experimental wgpu feature, used only for camera rays, with the compute path
@@ -1166,6 +976,196 @@ pub fn kernel_source(packets: bool, workgroup_stacks: bool) -> String {
         );
     }
     source
+}
+
+/// The hardware-ray module's source from the kernel's (`source`): the
+/// kernel with rays cast while shading (`shading_hit`) through ray queries,
+/// then `hw_visibility.wgsl`.
+#[doc(hidden)]
+pub fn hw_source_of(source: &str) -> String {
+    let compute =
+        "fn shading_hit(p: vec3<f32>, dir: vec3<f32>) -> Hit {\n    return primary_hit(p, dir);\n}";
+    assert!(source.contains(compute), "shading_hit not found");
+    let kernel = source.replacen(
+        compute,
+        "fn shading_hit(p: vec3<f32>, dir: vec3<f32>) -> Hit {\n    return hit_from(hw_trace_from(p, dir), dir);\n}",
+        1,
+    );
+    // Bounce light from the world-space cells (M35): here only (the
+    // compute module has no room for their bindings).
+    let stub = "fn cell_bounce(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}";
+    assert!(kernel.contains(stub), "cell_bounce not found");
+    let kernel = kernel.replacen(
+        stub,
+        "fn cell_bounce(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {\n    return cell_light(p, n, d, mesh, ask);\n}",
+        1,
+    );
+    format!(
+        "enable wgpu_ray_query;\n{kernel}\n{}",
+        include_str!("hw_visibility.wgsl")
+    )
+}
+
+/// The hardware-ray source with the sub-pixel pass (M13) lit by the
+/// lighting cache (M13 gate 12): its shading of large hits, its sky and
+/// its colour scale replaced by the cache's (`vc_hit_color`), and the
+/// corners asking the cache for pages.
+#[doc(hidden)]
+pub fn hw_vc_source_of(source: &str) -> String {
+    let mut kernel = source.to_string();
+    let head = "fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {\n    let surface = select(camera.eye.xyz, shade_from.xyz, shade_from.w > 0.5) + dir * hit.distance;";
+    assert!(kernel.contains(head), "vc_hit_color not found");
+    kernel = kernel.replace(
+        head,
+        "fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {\n    let surface = g12_eye + dir * hit.distance;",
+    );
+    // The cache's shares at the hit kept for the corners (the light's
+    // shadowed share, the sky's cached value), so bins can be lit from
+    // their corners' shares with their own normals (gate 12).
+    for (from, to) in [
+        (
+            "                    share = vc_bilinear(f.slot, f.r, l);\n",
+            "                    share = vc_bilinear(f.slot, f.r, l);\n                    if (l == 0u) { g12_share0 = share; }\n",
+        ),
+        (
+            "            sky = sky_scale(normal) * vc_bilinear(f.slot, f.r, count);\n",
+            "            g12_sky_value = vc_bilinear(f.slot, f.r, count);\n            sky = sky_scale(normal) * g12_sky_value;\n",
+        ),
+    ] {
+        assert!(kernel.contains(from), "{from} not found");
+        kernel = kernel.replacen(from, to, 1);
+    }
+    let mut hw = include_str!("hw_visibility.wgsl").replace("\r\n", "\n");
+    for (from, to) in [
+        ("fn g9_shade_hit(", "fn g9_shade_hit_model("),
+        ("fn g10_shade(", "fn g10_shade_model("),
+        ("fn g9_sky() ->", "fn g9_sky_model() ->"),
+        ("fn g9_colour(", "fn g9_colour_model("),
+        ("fn g9_scale() ->", "fn g9_scale_model() ->"),
+        ("fn g12_corner_request(", "fn g12_corner_request_model("),
+        ("fn g12_corner_done(", "fn g12_corner_done_model("),
+        (
+            "fn g9_colour_on() -> bool {",
+            "fn g9_colour_on_model() -> bool {",
+        ),
+        ("fn g8_stamp() -> u32 {", "fn g8_stamp_model() -> u32 {"),
+        ("fn g12_stamp_advanced(", "fn g12_stamp_advanced_model("),
+        ("fn g12_target(", "fn g12_target_model("),
+        ("fn g12_ambient(", "fn g12_ambient_model("),
+        // A small instance's sun visibility as the cosine-weighted share
+        // of five points (the model's reference is a hard shadow per
+        // sample: one point matches it better).
+        (
+            "const G12_OBJECT_RAYS: u32 = 1u;",
+            "const G12_OBJECT_RAYS: u32 = 5u;",
+        ),
+        ("fn g12_lean_bin(", "fn g12_lean_bin_model("),
+        ("fn g12_untarget(", "fn g12_untarget_model("),
+        ("fn g12_lean_at(", "fn g12_lean_at_model("),
+        ("fn g12_lean_quarter(", "fn g12_lean_quarter_model("),
+        // Small instances' sky by their samples' normals (development).
+        (
+            "const G12_SKY_TILT: f32 = 0.0;",
+            "const G12_SKY_TILT: f32 = 1.0;",
+        ),
+    ] {
+        assert!(hw.contains(from), "{from} not found");
+        hw = hw.replacen(from, to, 1);
+    }
+    format!(
+        "enable wgpu_ray_query;\n{kernel}\n{hw}\n{}",
+        include_str!("hw_vc.wgsl")
+    )
+}
+
+/// What one entry point binds (all in group 0), from naga's analysis of its
+/// module: the same analysis wgpu derives a pipeline's layout from.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct EntryBindings {
+    /// The bindings it uses, ascending.
+    pub bindings: Vec<u32>,
+    /// Buffers and acceleration structures: Metal has 31 buffer slots a
+    /// stage, and wgpu keeps two of them (`METAL_BUFFERS`).
+    pub buffers: u32,
+    /// Sampled textures (Metal on macOS: 96 a stage).
+    pub textures: u32,
+    /// Storage textures (32 a stage).
+    pub storage_textures: u32,
+    /// Samplers (16 a stage).
+    pub samplers: u32,
+}
+
+/// Buffers and acceleration structures a stage may bind on Metal: its 31
+/// slots less wgpu's two (immediates and buffer sizes). `vc_shade` went
+/// over this from M35 to M37 unnoticed.
+#[doc(hidden)]
+pub const METAL_BUFFERS: u32 = 29;
+
+/// Every entry point's bindings in a WGSL module, by name (naga's analysis).
+///
+/// # Panics
+///
+/// If the source does not parse or validate.
+#[doc(hidden)]
+pub fn analyse_bindings(source: &str) -> HashMap<String, EntryBindings> {
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    let mut out = HashMap::new();
+    for (index, entry) in module.entry_points.iter().enumerate() {
+        let used = info.get_entry_point(index);
+        let mut e = EntryBindings::default();
+        for (handle, var) in module.global_variables.iter() {
+            let Some(binding) = var.binding.as_ref() else {
+                continue;
+            };
+            if used[handle].is_empty() {
+                continue;
+            }
+            e.bindings.push(binding.binding);
+            match (&var.space, &module.types[var.ty].inner) {
+                (naga::AddressSpace::Storage { .. } | naga::AddressSpace::Uniform, _)
+                | (_, naga::TypeInner::AccelerationStructure { .. }) => e.buffers += 1,
+                (
+                    _,
+                    naga::TypeInner::Image {
+                        class: naga::ImageClass::Storage { .. },
+                        ..
+                    },
+                ) => e.storage_textures += 1,
+                (_, naga::TypeInner::Image { .. }) => e.textures += 1,
+                (_, naga::TypeInner::Sampler { .. }) => e.samplers += 1,
+                _ => {}
+            }
+        }
+        e.bindings.sort_unstable();
+        out.insert(entry.name.clone(), e);
+    }
+    out
+}
+
+/// Every WGSL module the crate builds, as a device with subgroups and ray
+/// queries builds it: (label, source). For tests.
+#[doc(hidden)]
+pub fn module_sources() -> Vec<(&'static str, String)> {
+    let kernel = kernel_source(true, false);
+    vec![
+        ("hw_visibility", hw_source_of(&kernel)),
+        ("hw_vc", hw_vc_source_of(&kernel)),
+        ("mask_cones", kernel),
+        ("stream", include_str!("stream.wgsl").to_string()),
+        ("meter", include_str!("meter.wgsl").to_string()),
+        ("post", include_str!("post.wgsl").to_string()),
+        ("motion", include_str!("motion.wgsl").to_string()),
+        ("display", include_str!("display.wgsl").to_string()),
+        ("dof", include_str!("dof.wgsl").to_string()),
+    ]
 }
 
 impl MaskConeKernel {
@@ -1242,6 +1242,7 @@ impl MaskConeKernel {
             ray_queries,
             hw_module: std::cell::OnceCell::new(),
             hw_vc_module: std::cell::OnceCell::new(),
+            bindings: Default::default(),
             workgroup_stacks: options.workgroup_stacks,
             count_work: options.count_work,
             wide_extent: std::cell::Cell::new(8.0),
@@ -1274,6 +1275,12 @@ impl MaskConeKernel {
     pub(crate) fn entry(&self, name: &'static str) -> wgpu::ComputePipeline {
         if let Some(p) = self.pipelines.borrow().get(name) {
             return p.clone();
+        }
+        if let Some((need, limit)) = self.over_limit(name) {
+            panic!(
+                "{name} binds {need} buffers and acceleration structures, over this \
+                 device's {limit} a stage (Metal: 29); it cannot be built here"
+            );
         }
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         // The view cache's bakes walk alone: their texels can be far apart,
@@ -1325,101 +1332,17 @@ impl MaskConeKernel {
 
     /// The hardware-ray module's source: the kernel with rays cast while
     /// shading (`shading_hit`) through ray queries, then
-    /// `hw_visibility.wgsl`.
+    /// `hw_visibility.wgsl` (see [`hw_source_of`]).
     #[doc(hidden)]
     pub fn hw_source(&self) -> String {
-        let compute = "fn shading_hit(p: vec3<f32>, dir: vec3<f32>) -> Hit {\n    return primary_hit(p, dir);\n}";
-        assert!(self.source.contains(compute), "shading_hit not found");
-        let kernel = self.source.replacen(
-            compute,
-            "fn shading_hit(p: vec3<f32>, dir: vec3<f32>) -> Hit {\n    return hit_from(hw_trace_from(p, dir), dir);\n}",
-            1,
-        );
-        // Bounce light from the world-space cells (M35): here only (the
-        // compute module has no room for their bindings).
-        let stub = "fn cell_bounce(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}";
-        assert!(kernel.contains(stub), "cell_bounce not found");
-        let kernel = kernel.replacen(
-            stub,
-            "fn cell_bounce(p: vec3<f32>, n: vec3<f32>, d: f32, mesh: u32, ask: bool) -> vec3<f32> {\n    return cell_light(p, n, d, mesh, ask);\n}",
-            1,
-        );
-        format!(
-            "enable wgpu_ray_query;\n{kernel}\n{}",
-            include_str!("hw_visibility.wgsl")
-        )
+        hw_source_of(&self.source)
     }
 
     /// The hardware-ray source with the sub-pixel pass (M13) lit by the
-    /// lighting cache (M13 gate 12): its shading of large hits, its sky and
-    /// its colour scale replaced by the cache's (`vc_hit_color`), and the
-    /// corners asking the cache for pages.
+    /// lighting cache (M13 gate 12); see [`hw_vc_source_of`].
     #[doc(hidden)]
     pub fn hw_vc_source(&self) -> String {
-        let mut kernel = self.source.clone();
-        let head = "fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {\n    let surface = select(camera.eye.xyz, shade_from.xyz, shade_from.w > 0.5) + dir * hit.distance;";
-        assert!(kernel.contains(head), "vc_hit_color not found");
-        kernel = kernel.replace(
-            head,
-            "fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {\n    let surface = g12_eye + dir * hit.distance;",
-        );
-        // The cache's shares at the hit kept for the corners (the light's
-        // shadowed share, the sky's cached value), so bins can be lit from
-        // their corners' shares with their own normals (gate 12).
-        for (from, to) in [
-            (
-                "                    share = vc_bilinear(f.slot, f.r, l);\n",
-                "                    share = vc_bilinear(f.slot, f.r, l);\n                    if (l == 0u) { g12_share0 = share; }\n",
-            ),
-            (
-                "            sky = sky_scale(normal) * vc_bilinear(f.slot, f.r, count);\n",
-                "            g12_sky_value = vc_bilinear(f.slot, f.r, count);\n            sky = sky_scale(normal) * g12_sky_value;\n",
-            ),
-        ] {
-            assert!(kernel.contains(from), "{from} not found");
-            kernel = kernel.replacen(from, to, 1);
-        }
-        let mut hw = include_str!("hw_visibility.wgsl").replace("\r\n", "\n");
-        for (from, to) in [
-            ("fn g9_shade_hit(", "fn g9_shade_hit_model("),
-            ("fn g10_shade(", "fn g10_shade_model("),
-            ("fn g9_sky() ->", "fn g9_sky_model() ->"),
-            ("fn g9_colour(", "fn g9_colour_model("),
-            ("fn g9_scale() ->", "fn g9_scale_model() ->"),
-            ("fn g12_corner_request(", "fn g12_corner_request_model("),
-            ("fn g12_corner_done(", "fn g12_corner_done_model("),
-            (
-                "fn g9_colour_on() -> bool {",
-                "fn g9_colour_on_model() -> bool {",
-            ),
-            ("fn g8_stamp() -> u32 {", "fn g8_stamp_model() -> u32 {"),
-            ("fn g12_stamp_advanced(", "fn g12_stamp_advanced_model("),
-            ("fn g12_target(", "fn g12_target_model("),
-            ("fn g12_ambient(", "fn g12_ambient_model("),
-            // A small instance's sun visibility as the cosine-weighted share
-            // of five points (the model's reference is a hard shadow per
-            // sample: one point matches it better).
-            (
-                "const G12_OBJECT_RAYS: u32 = 1u;",
-                "const G12_OBJECT_RAYS: u32 = 5u;",
-            ),
-            ("fn g12_lean_bin(", "fn g12_lean_bin_model("),
-            ("fn g12_untarget(", "fn g12_untarget_model("),
-            ("fn g12_lean_at(", "fn g12_lean_at_model("),
-            ("fn g12_lean_quarter(", "fn g12_lean_quarter_model("),
-            // Small instances' sky by their samples' normals (development).
-            (
-                "const G12_SKY_TILT: f32 = 0.0;",
-                "const G12_SKY_TILT: f32 = 1.0;",
-            ),
-        ] {
-            assert!(hw.contains(from), "{from} not found");
-            hw = hw.replacen(from, to, 1);
-        }
-        format!(
-            "enable wgpu_ray_query;\n{kernel}\n{hw}\n{}",
-            include_str!("hw_vc.wgsl")
-        )
+        hw_vc_source_of(&self.source)
     }
 
     /// The pipeline of entry point `name` from the hardware-ray module lit by
@@ -1481,53 +1404,109 @@ impl MaskConeKernel {
         (ENTRY_POINTS.to_vec(), HW_ENTRY_POINTS.to_vec())
     }
 
-    /// The bindings (group 0) entry point `name` uses in the hardware-ray
-    /// module, or in its variant lit by the cache (`vc`): from naga's
-    /// analysis of the source, so lists need not be kept by hand.
+    /// The bindings (group 0) entry point `name` uses in the module
+    /// [`Self::entry`] builds it from (or, with `vc`, in the hardware-ray
+    /// module lit by the cache): naga's analysis of the source, the same
+    /// wgpu derives the pipeline's layout from, so no list is kept by hand.
+    ///
+    /// # Panics
+    ///
+    /// If the module has no entry point `name`.
     #[doc(hidden)]
     pub fn entry_bindings(&self, name: &str, vc: bool) -> Vec<u32> {
-        let source = if vc {
-            self.hw_vc_source()
+        self.entry_info(name, vc).bindings
+    }
+
+    /// Naga's analysis of entry point `name` (see [`Self::entry_bindings`]).
+    fn entry_info(&self, name: &str, vc: bool) -> EntryBindings {
+        let k = if vc {
+            2
         } else if name.starts_with("hw_") {
-            self.hw_source()
+            1
         } else {
-            self.source.clone()
+            0
         };
-        let module = naga::front::wgsl::parse_str(&source).expect("parse");
-        let info = naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .expect("validate");
-        let index = module
-            .entry_points
-            .iter()
-            .position(|e| e.name == name)
-            .expect("entry point");
-        let used = info.get_entry_point(index);
-        let mut out: Vec<u32> = module
-            .global_variables
-            .iter()
-            .filter(|(handle, _)| !used[*handle].is_empty())
-            .filter_map(|(_, var)| var.binding.as_ref().map(|b| b.binding))
-            .collect();
-        out.sort_unstable();
-        out
+        self.bindings[k]
+            .get_or_init(|| {
+                analyse_bindings(&match k {
+                    0 => self.source.clone(),
+                    1 => self.hw_source(),
+                    _ => self.hw_vc_source(),
+                })
+            })
+            .get(name)
+            .unwrap_or_else(|| panic!("no entry point {name}"))
+            .clone()
+    }
+
+    /// The pipeline of entry point `name` with its bindings.
+    pub(crate) fn pass(&self, name: &'static str) -> (wgpu::ComputePipeline, Vec<u32>) {
+        (self.entry(name), self.entry_bindings(name, false))
+    }
+
+    /// The bindings of a pipeline this kernel built.
+    ///
+    /// # Panics
+    ///
+    /// If the kernel did not build it.
+    pub(crate) fn bindings_of(&self, pipeline: &wgpu::ComputePipeline) -> Vec<u32> {
+        let name = self.pipeline_name(pipeline);
+        assert!(!name.is_empty(), "a pipeline of another kernel");
+        match name.strip_prefix("vc:") {
+            Some(n) => self.entry_bindings(n, true),
+            None => self.entry_bindings(name, false),
+        }
+    }
+
+    /// Every pipeline built so far with its bindings, for bind groups made
+    /// where the kernel is out of reach (a renderer's resize).
+    pub(crate) fn pipeline_bindings(&self) -> Vec<(wgpu::ComputePipeline, Vec<u32>)> {
+        let pipelines: Vec<wgpu::ComputePipeline> =
+            self.pipelines.borrow().values().cloned().collect();
+        pipelines
+            .into_iter()
+            .map(|p| {
+                let keep = self.bindings_of(&p);
+                (p, keep)
+            })
+            .collect()
     }
 
     /// Builds every pipeline now (they are otherwise built on first use):
-    /// for timing, and to check that each compiles on the device.
+    /// for timing, and to check that each compiles on the device. Returns
+    /// the entry points skipped because they bind more buffers than the
+    /// device allows a stage ([`Self::over_limit`]).
     #[doc(hidden)]
-    pub fn build_all_pipelines(&self) {
-        for name in ENTRY_POINTS {
-            self.entry(name);
-        }
-        if self.ray_queries {
-            for name in HW_ENTRY_POINTS {
+    pub fn build_all_pipelines(&self) -> Vec<&'static str> {
+        let mut skipped = Vec::new();
+        let hw: &[&'static str] = if self.ray_queries {
+            HW_ENTRY_POINTS
+        } else {
+            &[]
+        };
+        for &name in ENTRY_POINTS.iter().chain(hw) {
+            if self.over_limit(name).is_some() {
+                skipped.push(name);
+            } else {
                 self.entry(name);
             }
         }
+        skipped
+    }
+
+    /// Whether entry point `name` binds more buffers and acceleration
+    /// structures than this device allows a stage: (its count, the limit).
+    /// Known on Metal (29): the compute path's bounce samples
+    /// (`vc_bake_indirect`, used only without hardware rays) and pixel-cone
+    /// shading (`vc_shade_cones`, development), 30 each.
+    #[doc(hidden)]
+    pub fn over_limit(&self, name: &str) -> Option<(u32, u32)> {
+        let limit = self
+            .device
+            .limits()
+            .max_buffers_and_acceleration_structures_per_shader_stage;
+        let need = self.entry_info(name, false).buffers;
+        (need > limit).then_some((need, limit))
     }
 
     /// The device the kernel runs on.
@@ -3093,45 +3072,17 @@ impl MaskConeKernel {
         // gets exactly the bindings it uses.
         let split = self.split.get();
         let hw = tlas.is_some() && self.ray_queries;
+        // Each pass binds the buffers its entry point uses (naga's analysis).
+        let pass = |name: &'static str| -> (wgpu::ComputePipeline, KeepBinding) {
+            let list = self.entry_bindings(name, false);
+            (self.entry(name), Box::new(move |b| list.contains(&b)))
+        };
         let passes: Vec<(wgpu::ComputePipeline, KeepBinding)> = match (cached, split || hw) {
-            (false, true) if hw => vec![
-                (
-                    self.entry("hw_visibility"),
-                    Box::new(|b| HW_VISIBILITY_BINDINGS.contains(&b)),
-                ),
-                (
-                    self.entry("shade"),
-                    Box::new(|b| b == 31 || RENDER_BINDINGS.contains(&b)),
-                ),
-            ],
-            (false, false) => vec![(
-                self.entry("render"),
-                Box::new(|b| RENDER_BINDINGS.contains(&b)),
-            )],
-            (true, false) => vec![(
-                self.entry("render_cached"),
-                Box::new(|b| b != 31 && !PER_PIXEL_ONLY.contains(&b)),
-            )],
-            (false, true) => vec![
-                (
-                    self.entry("visibility"),
-                    Box::new(|b| VISIBILITY_BINDINGS.contains(&b)),
-                ),
-                (
-                    self.entry("shade"),
-                    Box::new(|b| b == 31 || RENDER_BINDINGS.contains(&b)),
-                ),
-            ],
-            (true, true) => vec![
-                (
-                    self.entry("visibility"),
-                    Box::new(|b| VISIBILITY_BINDINGS.contains(&b)),
-                ),
-                (
-                    self.entry("shade_cached_pass"),
-                    Box::new(|b| !PER_PIXEL_ONLY.contains(&b)),
-                ),
-            ],
+            (false, true) if hw => vec![pass("hw_visibility"), pass("shade")],
+            (false, false) => vec![pass("render")],
+            (true, false) => vec![pass("render_cached")],
+            (false, true) => vec![pass("visibility"), pass("shade")],
+            (true, true) => vec![pass("visibility"), pass("shade_cached_pass")],
         };
         let groups: Vec<(&wgpu::ComputePipeline, wgpu::BindGroup)> = passes
             .iter()

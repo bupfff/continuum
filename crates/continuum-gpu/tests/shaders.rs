@@ -123,3 +123,49 @@ fn kernel_translates_for_every_backend() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Every entry point the crate builds fits Metal's bindings a stage: at most
+/// 29 buffers and acceleration structures (31 slots less wgpu's two), 96
+/// sampled and 32 storage textures, 16 samplers. Naga's analysis, on the
+/// CPU, so it holds on any machine: `vc_shade` went over the buffers from
+/// M35 to M37 and only Metal noticed, at its first use.
+#[test]
+fn bindings_fit_metal() {
+    // Over Metal's buffers, known (`MaskConeKernel::over_limit`): used only
+    // without hardware rays or in development. Remove a name once it fits.
+    const KNOWN: &[&str] = &["vc_bake_indirect", "vc_shade_cones"];
+    let mut failures = Vec::new();
+    let mut fullest = Vec::new();
+    for (label, source) in continuum_gpu::module_sources() {
+        for (name, e) in continuum_gpu::analyse_bindings(&source) {
+            // Pipelines come from the compute module's own entry points and
+            // the hardware-ray modules' `hw_` ones.
+            let built = match label {
+                "mask_cones" => !name.starts_with("hw_"),
+                "hw_visibility" | "hw_vc" => name.starts_with("hw_"),
+                _ => true,
+            };
+            if !built {
+                continue;
+            }
+            let over = e.buffers > continuum_gpu::METAL_BUFFERS;
+            let known = label == "mask_cones" && KNOWN.contains(&name.as_str());
+            if over != known || e.textures > 96 || e.storage_textures > 32 || e.samplers > 16 {
+                failures.push(format!(
+                    "{label} {name}: {} buffers{}, {} textures, {} storage textures, {} samplers",
+                    e.buffers,
+                    if known { " (listed as over)" } else { "" },
+                    e.textures,
+                    e.storage_textures,
+                    e.samplers
+                ));
+            }
+            fullest.push((e.buffers, format!("{label} {name}")));
+        }
+    }
+    fullest.sort_unstable_by(|a, b| b.cmp(a));
+    for (n, name) in fullest.iter().take(6) {
+        println!("{n:>3} buffers  {name}");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

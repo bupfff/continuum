@@ -10,11 +10,15 @@ fn main() {
     let start = Instant::now();
     let kernel = continuum_gpu::MaskConeKernel::new().expect("a GPU adapter");
     // Pipelines are otherwise built on first use.
-    kernel.build_all_pipelines();
+    let skipped = kernel.build_all_pipelines();
     println!(
         "{}: kernel built in {:.2} s; hardware rays: {}",
         kernel.adapter_name,
         start.elapsed().as_secs_f64(),
         kernel.has_hardware_rays()
     );
+    for name in skipped {
+        let (need, limit) = kernel.over_limit(name).expect("over");
+        println!("skipped {name}: {need} buffers, over this device's {limit} a stage");
+    }
 }

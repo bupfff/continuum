@@ -46,6 +46,14 @@
     (seven fixed scenes, speed then error against Cycles;
     `docs/results/basics-scorecard.md`); run it after each change that
     may move them.
+  - **Safety nets:** `cargo test --release -p continuum-gpu --test shaders
+    --test pipelines` (every entry point within Metal's bindings, naga on
+    the CPU; every pipeline built on Metal); the `smoke` binary (every
+    scene under defaults, cells and every opt-in, 60 frames; 1.4 min)
+    after each change to shaders or bindings; the `noise` binary (A/A
+    ratios per scene, `docs/results/safety-nets.md`) before setting a
+    timing bar. Binding lists come from naga
+    (`MaskConeKernel::entry_bindings`): none is kept by hand.
   - **README media:** diagrams from `scripts/readme_diagrams.py`
     (`docs/images/how/`), GIFs from the `readme_media` binary's frames
     through `scripts/make_gif.py`, Cycles comparisons in
@@ -99,9 +107,11 @@
     Metal's limits; a 60-frame smoke run of every scene after each change
     to shaders or bindings (a pipeline over the limit went unnoticed from
     M35 to M37).
-- Metal pitfalls: at most 29 buffers a stage (`vc_shade` is at it: the
-  cells reach shading only through `cell_bounce`, a stub the hardware
-  module fills); a store to one component of a `vec4` in storage clobbers
+- Metal pitfalls: at most 29 buffers a stage (`bindings_fit_metal` checks
+  it; `vc_shade`, `vc_bake` and `vc_shade_edges` are at it, the cells reach
+  shading only through `cell_bounce`, a stub the hardware module fills;
+  the compute path's `vc_bake_indirect` and `vc_shade_cones` need 30 and
+  cannot be built on Metal); a store to one component of a `vec4` in storage clobbers
   the others (store whole vectors); ray queries run about 50× slower when tmin skips a long grazing
   path (start rays at the box entry); real-frame pass times come from
   Instruments (`xcrun xctrace record --template 'Metal System Trace'`,
