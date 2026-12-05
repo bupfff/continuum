@@ -356,3 +356,22 @@ Deleting the curtain changes the image by 42% (relative RMSE against
 before: the curtain is gone) and leaves 2.7% once the view's own light is
 current: as E1's, a change local in geometry and broad in bounce light,
 gathered after the hits it reads.
+
+## Rehearsal 3 (2026-12-05, one start each; commit aa34a39)
+
+| Edit | Ratio (bar) | Settled error | Worst frame |
+|---|---|---|---|
+| E1 move the crate 1 m (local) | **0.357×** (0.25×) | 0.267% | 20.0 ms |
+| E2 open the door (large) | 0.672× (1×) | 0.463% | 39.1 ms |
+| E3 delete the wall (large) | 0.588× (1×) | 0.282% | 33.9 ms |
+| E4 re-colour the bright light (local) | 0.002× | 0.292% | 6.2 ms |
+| E5 move the dim light 1.5 m (local) | 0.002× | 0.000% | 27.6 ms |
+| E6 add a light (large) | 0.101× | 0.011% | 50.4 ms |
+| E7 move the plant 1 m (local) | 0.073× | 0.017% | 93.8 ms |
+| E8 delete the curtain (local) | **0.420×** (0.25×) | 0.041% | 99.1 ms |
+| E9 re-colour the sun (local) | 0.001× | 0.048% | 56.1 ms |
+
+Criteria 1 and 3 pass, with little margin in places: E2 settles at 0.463%
+of a 0.5% bar, and Sponza's worst frames reach 93.8 and 99.1 ms of 100 ms.
+Criterion 2 fails on E1 and E8, the two edits whose change is broad in
+bounce light (above). Nine minutes for the whole rehearsal.
