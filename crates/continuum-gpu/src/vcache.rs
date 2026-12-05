@@ -4008,11 +4008,10 @@ impl VirtualCache {
                 };
             } else if appended >= REBAKE_MEASURE && self.quiet_period > 0.0 {
                 let each = (period - self.quiet_period).max(0.1 * period) / appended as f32;
-                self.rebake_cost =
-                    Some(
-                        self.rebake_cost
-                            .map_or(each, |c| if each > c { each } else { 0.5 * (c + each) }),
-                    );
+                self.rebake_cost = Some(
+                    self.rebake_cost
+                        .map_or(each, |c| if each > c { each } else { 0.5 * (c + each) }),
+                );
             }
         }
         let record = &mut self.log[frame as usize - 1];
