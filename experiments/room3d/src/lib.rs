@@ -2,6 +2,7 @@
 //! receivers, lit by a rectangular area light.
 
 pub mod cycles;
+pub mod edits;
 pub mod field;
 pub mod outdoor;
 pub mod penumbra;

@@ -127,7 +127,10 @@ pub struct RendererOptions {
     /// through the cache (`CacheOptions::indirect`), kept right while
     /// instances move (a ledger re-bakes what moves may have changed) and
     /// settling to a fresh bake's (`CacheOptions::bounce_settles`). About
-    /// 1.07–1.17× the frame and 190 MB of GPU memory at the default pool.
+    /// 1.07–1.17× the frame; its samples take 226 MB of GPU memory at the
+    /// default pool, 415 MB with two bounces (indoors by default: each
+    /// sample keeps its one-bounce light apart too, so settled images do
+    /// not depend on the order pages were baked; M38).
     /// Taken with the cache, except with moving lights (not supported yet),
     /// the sub-pixel path, or movers without hardware ray queries (bounce
     /// rays would not see them); `cache_options.indirect` turns it on
@@ -629,6 +632,16 @@ impl Renderer {
     pub fn read_colors(&mut self) -> Vec<[f32; 3]> {
         self.inner.finish();
         self.inner.read_colors()
+    }
+
+    /// Diagnostics (M38): the last frame's colors, read without disturbing
+    /// the cache, for an error measured every frame: no frame's readback
+    /// is drained ([`Self::read_colors`] drains them, and their requests are
+    /// lost), and the wait does not count toward the frame period the bake
+    /// budget adapts to. Waits for the GPU.
+    #[doc(hidden)]
+    pub fn peek_colors(&self) -> Vec<[f32; 3]> {
+        self.inner.read_colors_waiting(false)
     }
 
     /// Diagnostics: GPU memory by buffer (binding, bytes), the scene's then

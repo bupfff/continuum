@@ -4183,6 +4183,12 @@ impl InstancedRenderer {
 
     /// The last frame's linear colors (waits for the GPU).
     pub fn read_colors(&self) -> Vec<[f32; 3]> {
+        self.read_colors_waiting(true)
+    }
+
+    /// The last frame's colors; with `counted`, the wait counts toward the
+    /// cache's frame period ([`Self::wait`]).
+    pub(crate) fn read_colors_waiting(&self, counted: bool) -> Vec<[f32; 3]> {
         let size = self.colors.size();
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("colors readback"),
@@ -4195,7 +4201,13 @@ impl InstancedRenderer {
         self.queue.submit([encoder.finish()]);
         let slice = readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, |r| r.expect("map failed"));
-        self.wait();
+        if counted {
+            self.wait();
+        } else {
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("GPU poll failed");
+        }
         let data = slice.get_mapped_range().expect("mapped colors");
         let values: &[[f32; 4]] = bytemuck::cast_slice(&data);
         values[..(self.width * self.height) as usize]

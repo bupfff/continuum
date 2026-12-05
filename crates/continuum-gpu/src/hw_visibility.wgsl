@@ -1418,6 +1418,15 @@ fn far_sky_dir(f: FarPoint, key: vec3<u32>) -> vec3<f32> {
     return normalize(bin_world(f.hn, vec3<f32>(rr * cos(a), rr * sin(a), sqrt(max(1.0 - u1, 0.0)))));
 }
 
+// A bounce sample's key for its hits' sky rays (`far_sky_dir`): its page's
+// key and its index on the page, never its slot. Slots go to pages in the
+// order they are requested, which the GPU does not fix: seeded by the slot,
+// two renderers drew different rays and settled 2.3% apart on Sponza
+// (M38), and a sample re-baked after a move drew new ones.
+fn bounce_key(job: BounceJob, b: u32, q: u32) -> vec3<u32> {
+    return vec3<u32>(vc_hash(vec3<u32>(job.e.x, job.e.y, job.e.z ^ (job.k * 0x9E3779B1u))), b, q);
+}
+
 fn far_gather(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: ptr<function, array<vec3<f32>, 5>>, key: vec3<u32>) {
     let f = far_point(apex, dir, hit, w, sum);
     if (!f.ok) { return; }
@@ -1491,11 +1500,11 @@ fn hw_vc_bake_indirect(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invo
                 let before = sum;
                 var lack = 0.0;
                 if ((job.rays && hit.mesh != NONE) || far_hit(hit, job.bounces)) {
-                    far_gather(job.surf.apex, dir, hit, wb, &sum, vec3<u32>(job.e.w * 9u + job.k, b, q));
+                    far_gather(job.surf.apex, dir, hit, wb, &sum, bounce_key(job, b, q));
                 } else if (bounce_hit_rays() && hit.mesh != NONE) {
                     // M34: direct light and sky at the hit by rays, the
                     // deeper bounces from its page.
-                    far_gather(job.surf.apex, dir, hit, wb, &sum, vec3<u32>(job.e.w * 9u + job.k, b, q));
+                    far_gather(job.surf.apex, dir, hit, wb, &sum, bounce_key(job, b, q));
                     lack = bounce_gather_rays(job.surf.apex, dir, hit, wb, &sum, job.bounces, true);
                     missing += lack;
                 } else {
@@ -1548,11 +1557,11 @@ fn hw_vc_bake_indirect_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(loc
                 let before = sum;
                 var lack = 0.0;
                 if ((job.rays && hit.mesh != NONE) || far_hit(hit, job.bounces)) {
-                    far_gather_movers(job.surf.apex, dir, hit, wb, &sum, vec3<u32>(job.e.w * 9u + job.k, b, q));
+                    far_gather_movers(job.surf.apex, dir, hit, wb, &sum, bounce_key(job, b, q));
                 } else if (bounce_hit_rays() && hit.mesh != NONE) {
                     // M34: direct light and sky at the hit by rays, the
                     // deeper bounces from its page.
-                    far_gather_movers(job.surf.apex, dir, hit, wb, &sum, vec3<u32>(job.e.w * 9u + job.k, b, q));
+                    far_gather_movers(job.surf.apex, dir, hit, wb, &sum, bounce_key(job, b, q));
                     lack = bounce_gather_rays(job.surf.apex, dir, hit, wb, &sum, job.bounces, true);
                     missing += lack;
                 } else {

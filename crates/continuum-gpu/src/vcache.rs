@@ -1956,7 +1956,13 @@ impl VirtualCache {
                 empty(
                     "bounce samples",
                     if options.indirect {
-                        options.pages as u64 * INDIRECT_SAMPLES as u64 * INDIRECT_CHANNELS * 8
+                        // Two bounces (M38): each sample's one-bounce light
+                        // too, five channels, after the samples'.
+                        let one = if options.bounces == 2 { 5 } else { 0 };
+                        options.pages as u64
+                            * INDIRECT_SAMPLES as u64
+                            * (INDIRECT_CHANNELS + one)
+                            * 8
                     } else {
                         16
                     },

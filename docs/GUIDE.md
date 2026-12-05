@@ -97,8 +97,9 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
   shadow edges whenever they move. Not yet with movers or a sky in the
   cache. Lights change color and intensity freely either way.
 - **Bounce light.** On by default in `Renderer` (`RendererOptions::bounce`;
-  M22 gate 4: 1.06–1.12× the warm frame, about 190 MB of GPU memory at
-  the default pool, the night scene 0.39× the error without it); not with
+  M22 gate 4: 1.06–1.12× the warm frame, the night scene 0.39× the error
+  without it; its samples take 226 MB of GPU memory at the default pool,
+  415 MB with two bounces, M38); not with
   moving lights, the sub-pixel path, or movers without hardware ray
   queries. `CacheOptions::indirect` adds one bounce of diffuse
   light (M10 gate 1). With movers, a ledger re-bakes the bounce light of

@@ -4266,7 +4266,14 @@ fn vc_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     let previous = slot_info[3u * e.w];
     let new_page = previous.w == 0u || any(previous.xyz != e.xyz);
     if ((bake_bounds[2u * p + 1u].w == 1.0 || new_page) && vc.indirect.y == 1u) {
-        for (var q = 0u; q < 9u * IND_CH; q++) { indirect[e.w * 9u * IND_CH + q] = vec2<u32>(0u); }
+        // (Every channel of the nine samples, the direction's too: until
+        // 2026-12-04 this cleared at a stride of 45 words a slot, not 54
+        // since M27 added the direction, so it zeroed parts of other slots'
+        // samples and left this one's.)
+        for (var q = 0u; q < 9u * IND_STRIDE; q++) { indirect[indirect_at(e.w, 0u, 0u) + q] = vec2<u32>(0u); }
+        if (two_levels()) {
+            for (var q = 0u; q < 9u * IND_CH; q++) { indirect[ind1_at(e.w, 0u, 0u) + q] = vec2<u32>(0u); }
+        }
     }
     // hi.w 2: re-baked for a move, its sky still the guess; hi.w 3 (planned)
     // and 4 (appended): its sky alone re-baked, which clears a sky guess and
@@ -5762,6 +5769,24 @@ fn indirect_at(slot: u32, sample: u32, ch: u32) -> u32 {
     return (slot * 9u + sample) * IND_STRIDE + ch;
 }
 
+// Two bounces (M38): every page's samples also keep their one-bounce light
+// (its orders past it estimated, `bounce_rest`) in a plane of their own,
+// and second-level samples read their hits' from it, never what the hits
+// show pixels. Before, a sample read whatever its hits held at the time
+// (one bounce, or two of their own), so two renderers settled to images
+// up to 3% apart (the leak scene). The plane follows the samples' (54
+// words a slot): five channels of nine samples a slot, the second half of
+// channel 0's last word 1 where the value is complete, 0.5 where it is not
+// yet (its hits were missing or coarser than wanted), 0 where never baked.
+fn two_levels() -> bool {
+    return (vc.extra.y & 0xffu) == 2u;
+}
+
+fn ind1_at(slot: u32, sample: u32, ch: u32) -> u32 {
+    let slots = arrayLength(&indirect) / (9u * (IND_STRIDE + IND_CH));
+    return slots * 9u * IND_STRIDE + (slot * 9u + sample) * IND_CH + ch;
+}
+
 // `CacheOptions::lobe_light` (extra.y bit 30).
 fn lobe_light() -> bool {
     return (vc.extra.y & 0x40000000u) != 0u;
@@ -5916,6 +5941,11 @@ var<workgroup> ind_missing: array<f32, 64>;
 // and its share whose hits held too few.
 var<workgroup> ind_gen_wg: array<f32, 64>;
 var<workgroup> ind_short_wg: array<f32, 64>;
+// Two bounces kept apart (M38): per lane, the light its bins read from
+// their hits' one-bounce values (channels), and its share whose direct
+// light at the hits was short (read coarser than wanted).
+var<workgroup> ind_more_wg: array<vec4<f32>, 320>;
+var<workgroup> ind_short1_wg: array<f32, 64>;
 
 // One workgroup per sample (rows of 65,535 workgroups); each invocation
 // traces three of the 192 bins, then a fixed tree reduction.
@@ -5935,6 +5965,10 @@ const BOUNCE_WANT: u32 = 0x80000000u;
 // fewest), and the hemisphere's share whose hits hold too few.
 var<private> ind_gen: f32 = 15.0;
 var<private> ind_short: f32 = 0.0;
+// Two bounces kept apart (M38): what the lane's bins took from their hits'
+// one-bounce values, and its share short of direct light at the hits.
+var<private> ind_more: array<vec3<f32>, 5> = array<vec3<f32>, 5>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+var<private> ind_short1: f32 = 0.0;
 // The sample's closure-weighted albedo: what its bins' hits reflect of
 // uniform light (`CacheOptions::bounce_rest`).
 var<private> ind_albedo: f32 = 0.0;
@@ -5956,6 +5990,29 @@ fn bounce_more(slot: u32, r: PageRef, reflect: vec3<f32>, sum: ptr<function, arr
         for (var ch = 0u; ch < IND_CH; ch++) {
             let raw = indirect[indirect_at(slot, iy * 3u + ix, ch)];
             (*sum)[ch] += reflect * (wq * vec3<f32>(unpack2x16float(raw.x), unpack2x16float(raw.y).x));
+        }
+    }
+    return held;
+}
+
+// Two bounces kept apart (M38): as `bounce_more`, from the hit page's
+// one-bounce plane, also into `ind_more`; returns the least completeness
+// of the samples read (1 complete, 0.5 not yet, 0 never baked).
+fn bounce_level1(slot: u32, r: PageRef, reflect: vec3<f32>, sum: ptr<function, array<vec3<f32>, 5>>) -> f32 {
+    let g = (vec2<f32>(r.base) + r.frac) * 0.25;
+    let i0 = min(vec2<u32>(floor(g)), vec2<u32>(1u));
+    let f = clamp(g - vec2<f32>(i0), vec2<f32>(0.0), vec2<f32>(1.0));
+    var held = 1.0;
+    for (var q = 0u; q < 4u; q++) {
+        let ix = i0.x + (q & 1u);
+        let iy = i0.y + (q >> 1u);
+        let wq = select(1.0 - f.x, f.x, (q & 1u) == 1u) * select(1.0 - f.y, f.y, (q >> 1u) == 1u);
+        held = min(held, unpack2x16float(indirect[ind1_at(slot, iy * 3u + ix, 0u)].y).y);
+        for (var ch = 0u; ch < IND_CH; ch++) {
+            let raw = indirect[ind1_at(slot, iy * 3u + ix, ch)];
+            let v = reflect * (wq * vec3<f32>(unpack2x16float(raw.x), unpack2x16float(raw.y).x));
+            (*sum)[ch] += v;
+            ind_more[ch] += v;
         }
     }
     return held;
@@ -6053,6 +6110,7 @@ fn bounce_gather_rays(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: pt
     if (settles && found > want) {
         vc_request(vc_page(hit.mesh, hc, uv, want).key, 1u | SECONDARY | wanted_bits);
         ind_short += w;
+        ind_short1 += w;
     }
     // A page bounce rays read is in use (as reflections' hits): kept, and
     // its stale texels re-baked under movers rather than evicted, which
@@ -6077,7 +6135,19 @@ fn bounce_gather_rays(apex: vec3<f32>, dir: vec3<f32>, hit: Hit, w: f32, sum: pt
         }
         (*sum)[IND_SKY] += reflect * vc_bilinear(slot, r, sky_ch);
     }
-    if (bounces > 1u) {
+    if (bounces > 1u && two_levels()) {
+        // Two bounces kept apart (M38): the hit's one-bounce light, asked
+        // for where never baked; where not yet complete the hit retries on
+        // its own and this sample after it.
+        let held = bounce_level1(slot, r, reflect, sum);
+        if (held < 1.0) {
+            ind_short += w;
+            if (held == 0.0) {
+                vc_request(r.key, 1u | SECONDARY | WANTS_SAMPLES | wanted_bits);
+            }
+        }
+        ind_gen = min(ind_gen, held);
+    } else if (bounces > 1u) {
         let direct_only = *sum;
         let held = bounce_more(slot, r, reflect, sum);
         var counted = held;
@@ -6144,6 +6214,8 @@ fn bounce_job(wg: vec3<u32>) -> BounceJob {
     }
     ind_gen = 15.0;
     ind_short = 0.0;
+    ind_short1 = 0.0;
+    for (var ch = 0u; ch < IND_CH; ch++) { ind_more[ch] = vec3<f32>(0.0); }
     ind_albedo = 0.0;
     ind_lobe = vec4<f32>(0.0);
     ind_lobe_w = vec4<f32>(0.0);
@@ -6161,6 +6233,8 @@ fn bounce_job(wg: vec3<u32>) -> BounceJob {
 // any absent lighting level a ray met (M14 gate 8).
 fn bounce_finish(li: u32, job: BounceJob, sum: array<vec3<f32>, 5>, missing: f32) {
     for (var ch = 0u; ch < IND_CH; ch++) { ind_partial[li * IND_CH + ch] = vec4<f32>(sum[ch], 0.0); }
+    for (var ch = 0u; ch < IND_CH; ch++) { ind_more_wg[li * IND_CH + ch] = vec4<f32>(ind_more[ch], 0.0); }
+    ind_short1_wg[li] = ind_short1;
     ind_dir_wg[3u * li] = ind_lobe;
     ind_dir_wg[3u * li + 1u] = ind_lobe_w;
     ind_dir_wg[3u * li + 2u] = vec4<f32>(ind_cos, 0.0, 0.0);
@@ -6173,7 +6247,9 @@ fn bounce_finish(li: u32, job: BounceJob, sum: array<vec3<f32>, 5>, missing: f32
         if (li < h) {
             for (var ch = 0u; ch < IND_CH; ch++) {
                 ind_partial[li * IND_CH + ch] += ind_partial[(li + h) * IND_CH + ch];
+                ind_more_wg[li * IND_CH + ch] += ind_more_wg[(li + h) * IND_CH + ch];
             }
+            ind_short1_wg[li] += ind_short1_wg[li + h];
             ind_missing[li] += ind_missing[li + h];
             for (var e = 0u; e < 3u; e++) { ind_dir_wg[3u * li + e] += ind_dir_wg[3u * (li + h) + e]; }
             ind_gen_wg[li] = min(ind_gen_wg[li], ind_gen_wg[li + h]);
@@ -6193,10 +6269,28 @@ fn bounce_finish(li: u32, job: BounceJob, sum: array<vec3<f32>, 5>, missing: f32
         // series of its closure-weighted albedo ρ (its hits' light taken as
         // its own): B / (1 − ρ), ρ at most 0.9.
         var rest = 1.0;
-        if (job.bounces == 1u && (vc.extra.y & 0xffu) > 1u && (vc.extra.y & 0x400u) != 0u) {
-            rest = 1.0 / (1.0 - min(ind_albedo_wg[0], 0.9));
+        var rest1 = 1.0;
+        if ((vc.extra.y & 0xffu) > 1u && (vc.extra.y & 0x400u) != 0u) {
+            rest1 = 1.0 / (1.0 - min(ind_albedo_wg[0], 0.9));
+            if (job.bounces == 1u) { rest = rest1; }
         }
         let texel = sample_texel(job.page, job.n, job.k);
+        // Two bounces kept apart (M38): the one-bounce light (what the
+        // bins' hits gave, less their one-bounce values), complete if no
+        // more than a hundredth of the hemisphere was missing or short of
+        // direct light (as the retry's test).
+        if (two_levels()) {
+            let held1 = select(0.5, 1.0, ind_missing[0] + ind_short1_wg[0] <= 0.01 * 3.14159265);
+            for (var ch = 0u; ch < IND_CH; ch++) {
+                let v = (ind_partial[ch].xyz - ind_more_wg[ch].xyz) * rest1;
+                let packed = vec2<u32>(pack2x16float(v.xy), pack2x16float(vec2<f32>(v.z, held1)));
+                for (var q = job.k; q < 9u; q++) {
+                    if (q == job.k || all(sample_texel(job.page, job.n, q) == texel)) {
+                        indirect[ind1_at(job.e.w, q, ch)] = packed;
+                    }
+                }
+            }
+        }
         for (var ch = 0u; ch < IND_CH; ch++) {
             let v = ind_partial[ch].xyz * rest;
             let packed = vec2<u32>(pack2x16float(v.xy), pack2x16float(vec2<f32>(v.z, held)));

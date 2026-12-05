@@ -43,6 +43,7 @@ pub enum Motion {
     Animate,
 }
 
+#[derive(Clone)]
 pub enum Reference {
     /// Through Blender's glTF importer: the file, samples, suns (toward,
     /// irradiance), the viewer's ground (height under the origin, half
@@ -67,6 +68,7 @@ pub enum Reference {
     Instanced { samples: u32, bounces: u32 },
 }
 
+#[derive(Clone)]
 pub struct Case {
     pub name: &'static str,
     pub scene: InstancedScene,
@@ -174,7 +176,21 @@ impl Case {
         }
     }
 
-    pub fn renderer(&self, size: (u32, u32), mut cache_options: CacheOptions) -> Renderer {
+    pub fn renderer(&self, size: (u32, u32), cache_options: CacheOptions) -> Renderer {
+        Renderer::new(
+            MaskConeKernel::new().expect("GPU"),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            size,
+            &self.scene,
+            self.origin,
+            &self.lights,
+            self.options(cache_options),
+        )
+    }
+
+    /// The renderer's options for this case (its overrides and the
+    /// development switches applied to `cache_options`).
+    pub fn options(&self, mut cache_options: CacheOptions) -> RendererOptions {
         // Development: `SC_SKY_LAG=1` with `CacheOptions::sky_lag`.
         if std::env::var_os("SC_SKY_LAG").is_some() {
             cache_options.sky_lag = true;
@@ -349,26 +365,17 @@ impl Case {
         {
             cache_options.bounces = b;
         }
-        let kernel = MaskConeKernel::new().expect("GPU");
-        Renderer::new(
-            kernel,
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            size,
-            &self.scene,
-            self.origin,
-            &self.lights,
-            RendererOptions {
-                sky: self.sky,
-                deforming: self.deforming.clone(),
-                movable: self.movers.clone(),
-                // Development: `SC_NOBOUNCE=1` without bounce light.
-                bounce: self
-                    .bounce_light
-                    .unwrap_or(std::env::var_os("SC_NOBOUNCE").is_none()),
-                cache_options,
-                ..Default::default()
-            },
-        )
+        RendererOptions {
+            sky: self.sky,
+            deforming: self.deforming.clone(),
+            movable: self.movers.clone(),
+            // Development: `SC_NOBOUNCE=1` without bounce light.
+            bounce: self
+                .bounce_light
+                .unwrap_or(std::env::var_os("SC_NOBOUNCE").is_none()),
+            cache_options,
+            ..Default::default()
+        }
     }
 }
 
