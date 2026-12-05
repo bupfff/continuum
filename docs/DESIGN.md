@@ -2258,26 +2258,94 @@ estimates, and gates fail often, so treat them as ranges.
 | 5 | Library API, Bevy plugin, examples, documentation | Something people can use. **Done:** `Renderer`, a glTF-to-PNG example, `docs/GUIDE.md`, the viewer's instanced scenes on `Renderer`, rustdoc for the public API (`missing_docs` warns), experiment-only items hidden from the docs; a Bevy 0.20 plugin (`bevy_continuum`, on Bevy's own device; not gated) | 2 (done) |
 | 6 | Windows/NVIDIA: CI (WARP, lavapipe), a cloud GPU benchmark run | The day-one platform requirement. **CI done:** Linux (lavapipe) passes every test; Windows compiles every shader with DXC, but WARP cannot run the kernel (`docs/results/ci-portability.md`). The cloud GPU benchmark is prepared (`docs/BENCHMARK.md`: the gates' timing parts in one headless binary, a setup script, an M4 baseline); not yet run on NVIDIA | 1–2 (1 spent) |
 
+### 3.9 Direction from 2026-12-04: prove the architecture for two uses
+
+**Why.** At the NVIDIA showcase (2026-12-01) the reaction was positive but
+plain: an interesting way to render, with no reason yet for anyone to
+adopt it. Engines are adopted for something many times better on a
+problem buyers already pay for; the same images as Unreal or path tracing
+at similar speed will not do. What Continuum does that mainstream
+approaches do not do together (REVIEW §5): deterministic, noise-free
+frames with nothing from past frames; a measured error bound each frame;
+change that costs what it changes, equal to a recompute; certified
+streaming beyond memory. A written critique sent afterwards (it calls
+itself a hypothetical senior NVIDIA engineer's review, likely AI-written;
+good advice either way) asks the same central question the design rests
+on: *can rendering cost depend on how much the scene changes and how much
+accuracy is asked, rather than on the scene's full complexity?* Its advice:
+prove a few hard things under stress, against credible baselines, before
+adding features; specialise where the architecture wins (mostly static
+environments are a fine niche).
+
+**The two uses (the user's choice, 2026-12-04).**
+1. **Lighting in editors without baking.** Artists wait minutes to hours
+   for baked lighting after each change; the cache updates in proportion
+   to the edit, exactly, and could export to existing engines (no engine
+   switch needed).
+2. **Simulation and synthetic data** (robotics, driving, vision datasets):
+   reproducible frames with a stated error, no temporal blending.
+
+**The critique's questions against what we have.**
+
+| Question | Have | Gap |
+|---|---|---|
+| Persistence against recomputing, stage by stage | Movers 1.06–1.09× a still frame; cache equals a recompute (M9 G1); `--no-cache` exists | No head-to-head against a recompute baseline, per stage |
+| Visibility's worst case (dense, thin, grazing, overlapping) | Cones capped at 4,096 visits after 13 ms (M5 G14); foliage (M32) | No sweep of cost against density or overlap |
+| Invalidation under change (movers, lights, doors, destruction, several bounces) | Rigid movers exact (0.84% of pages a frame); moving lights on a lattice (M9 G6); free re-colouring | Doors, deletion, bounce under motion (cells static only); worst case per edit |
+| Convergence after a change | Time to accuracy in the scorecard (E2) | Per edit |
+| A defensible error model | A 95% bound per frame from probes (M4 G13), direct light and sky | Empirical; no bounce light; no propagation across bounces |
+| Streaming with off-screen influence | Certified (M14 G5–G7: 36,864 rocks, shadows within a 12 m margin) | Mostly done |
+| GPU execution on NVIDIA hardware | None | `docs/BENCHMARK.md`, needs funds |
+| Novelty against prior work | §9; cells cite Binder 2019, SHaRC, Ward | Add: neural radiance caching (Müller 2021), DDGI at scale (Majercik 2021), light field probes (2017), incremental instant radiosity (Laine 2007), neural visibility cache (JCGT 2025) |
+
+**The plan, in order** (each item a milestone with a gate; one per
+conversation):
+- **P1, the editing benchmark** (use 1; the critique's experiments 1, 3,
+  4). A scripted session in Sponza and the closed room: move furniture,
+  open a door, add, move and recolour lights, delete a wall. Per edit:
+  pages and texels invalidated and recomputed, the worst frame, the time
+  until the image is within a stated error of a fresh, settled one (and of
+  Cycles). Baselines: the same edit with the cache cleared, and a baking
+  time for the same scene (Cycles' bake at matched quality). The aim:
+  "correct lighting within N ms of any edit, against minutes of baking".
+- **P2, an error model with bounce light** (use 2; experiment 5). The
+  probes' bound extended to bounce light; estimated against actual error
+  (against Cycles) across scenes, motion and edits; then the bound drives
+  the work (M30's dial).
+- **P3, a stress suite:** visibility cost against density and overlap;
+  worst-case invalidation; published as curves, including where it gets
+  expensive.
+- **P4, a cost breakdown per stage** for every scorecard scene (the
+  profiling exists).
+- **P5, NVIDIA hardware** when funded.
+
+**Paused:** phase 2 (compatibility), new features, Landmark 4's showcase
+scene, cells by default (worth finishing; it does not answer the central
+question).
+
+**Workflow (agreed 2026-12-04; CLAUDE.md).** One milestone per
+conversation, started from "Start here"; experiments run as batches (one
+script, every variant, one compact table); dev tools print compact
+summaries; each scene's run-to-run spread measured once and bars set above
+it, noisy scenes timed over more passes; two safety nets (every pipeline
+built and checked against Metal's limits in a test; a 60-frame smoke run of
+every scene after each change), binding lists taken from naga instead of
+kept by hand.
+
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-11-30, the twenty-second session, v0.3.2 + M35–M36).**
-History lives in git and `docs/results/`; the plan below.
-- **Now:** bounce light from world-space cells (§3.4b; the user's choice
-  2026-11-29), opt-in. M37 gate 1 (cells by default) passed bounce light
-  and frames in all nine scenes and missed by one settling time (clay
-  Sponza 1.29× from cold, one start): against Cycles Sponza 20.73% →
-  19.59%, the room 5.79% → 2.18%, the field 2.59% → 2.24%, clay Sponza
-  33.97% → 9.87%; frames within 1.10×, the foliage 0.80× moving. With
-  cells on: pages bake their sky with their light, capped cones hand over
-  to rays, gathers wait while the view moves, 2^19 slots. Fixed: compute
-  shading (`vc_shade`, scenes with movers) was over Metal's 29 buffers
-  since M35. The viewer shows cells (`--cells`), the rock world (`--scene
-  rocks`), a measured-error readout (`--error`); `docs/DEMO.md`,
-  `docs/demo/`.
-- **Next:** (1) M37 gate 2: clay Sponza's settling from cold (first
-  gathers paced like the pages); then cells on by default (ask the user);
-  (2) `cell_walls`' doorway cost (`m36-gate1.md`); (3) Sponza's
-  anti-aliasing (13 of its 25 ms of camera passes).
+**Start here (updated 2026-12-04, after the NVIDIA showcase; v0.3.2 + M35–M37).**
+History lives in git and `docs/results/`. The direction changed: read
+§3.9 first.
+- **Now:** phase 1's open-ended polishing gives way to **proving the
+  architecture** for two uses (§3.9): lighting in editors without baking,
+  and simulation or synthetic data with a stated error. Cells (§3.4b) stay
+  opt-in (M37 G1 missed by one settling time; everything else passed).
+- **Next:** (1) the workflow's safety nets and tools (§3.9, "Workflow"):
+  a test that builds every pipeline within Metal's limits, a 60-frame
+  smoke run of every scene, binding lists from naga, compact dev output,
+  a noise measurement per scene; (2) P1, the editing benchmark; (3) P2,
+  an error model with bounce light.
 - **Pitfalls:** cells' results vary run to run (a GPU race picks each
   cell's first asker): repeat runs. Store whole `vec4`s into storage
   (a component's store clobbers the others on Metal). The leak scene's

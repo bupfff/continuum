@@ -84,8 +84,25 @@
   - While a gate holds the laptop, only read and write: the next design
     and stub, the results draft, literature checks (network only).
     Schedule a check on the run instead of ending the turn idle.
-- Metal pitfalls: at most 29 storage buffers a stage (`vc_shade` is at
-  it); ray queries run about 50× slower when tmin skips a long grazing
+- Workflow (agreed with the user 2026-12-04, to save usage; DESIGN §3.9):
+  - A fresh conversation per milestone, started from "Start here"; a long
+    conversation makes every step cost more.
+  - Experiments as batches: one script runs every variant unattended and
+    prints one compact table, instead of one run, one reading, one edit.
+  - Dev tools and gate binaries print compact summaries by default
+    (details behind a flag).
+  - Measure each scene's run-to-run spread before setting a timing bar;
+    time noisy scenes over more passes or starts (the foliage's moving
+    median moved 2× between runs of the same code; a single start decided
+    M37 G1).
+  - Safety nets: a test builds every pipeline and checks it against
+    Metal's limits; a 60-frame smoke run of every scene after each change
+    to shaders or bindings (a pipeline over the limit went unnoticed from
+    M35 to M37).
+- Metal pitfalls: at most 29 buffers a stage (`vc_shade` is at it: the
+  cells reach shading only through `cell_bounce`, a stub the hardware
+  module fills); a store to one component of a `vec4` in storage clobbers
+  the others (store whole vectors); ray queries run about 50× slower when tmin skips a long grazing
   path (start rays at the box entry); real-frame pass times come from
   Instruments (`xcrun xctrace record --template 'Metal System Trace'`,
   table `metal-gpu-intervals`), and traces fill the disk (delete them
