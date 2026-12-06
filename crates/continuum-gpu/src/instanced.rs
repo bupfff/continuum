@@ -994,6 +994,7 @@ impl InstancedRenderer {
     /// exact; with the cache, the ledger re-bakes what may be more than
     /// `CacheOptions::ledger_epsilon` off (M9 gate 2). Spots cannot move.
     pub fn set_light(&mut self, index: usize, light: Light) {
+        self.touch_cache();
         assert!(
             self.moving.contains(&index),
             "light {index} is not a moving light"
@@ -1030,6 +1031,7 @@ impl InstancedRenderer {
     /// `rotation` (orthonormal) and `position` from the next frame. Its
     /// scale stays.
     pub fn set_instance_transform(&mut self, instance: usize, rotation: Mat3, position: DVec3) {
+        self.touch_cache();
         let movers = self.movers.as_mut().expect("a renderer with movers");
         let &k = movers
             .index
@@ -1128,6 +1130,7 @@ impl InstancedRenderer {
     /// as the rest pose's and in its order (its charts and texture
     /// coordinates stay the rest pose's).
     pub fn set_vertices(&mut self, geometry: usize, triangles: Vec<Tri>, normals: Vec<[Vec3; 3]>) {
+        self.touch_cache();
         let d = self
             .deformers
             .iter_mut()
@@ -1635,6 +1638,7 @@ impl InstancedRenderer {
     /// re-weights its stored channels, baking nothing (except bounce light
     /// for a light past the third, which re-bakes: M10 gate 21).
     pub fn set_light_radiance(&mut self, index: usize, radiance: Vec3) {
+        self.touch_cache();
         assert!(index < self.lights, "no light {index}");
         let buffer = &self
             .scene
@@ -1968,7 +1972,7 @@ impl InstancedRenderer {
         // queries (with movers, through theirs too).
         if cache
             .as_ref()
-            .is_some_and(|o| o.error_probes > 0 || o.error_target > 0.0)
+            .is_some_and(|o| o.error_probes > 0 || o.error_target > 0.0 || o.error_stop > 0.0)
             && !pixel_cones
             && let Some(hw) = hw.as_ref()
         {
@@ -3155,6 +3159,14 @@ impl InstancedRenderer {
         }
         (self.width, self.height) = (width, height);
         self.targets();
+        self.touch_cache();
+    }
+
+    /// A change the error stop must see (M39 gate 2): it works again.
+    fn touch_cache(&mut self) {
+        if let Some(cache) = &mut self.cache {
+            cache.state.touch();
+        }
     }
 
     /// Whether camera rays go through hardware ray queries.

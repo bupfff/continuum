@@ -2425,6 +2425,48 @@ fn err_paths_reduce(k0: u32, li: u32, total: vec3<f32>) {
     }
 }
 
+// The shown image's mean, for the report's denominator (M39 gate 2): a
+// grid of pixels (one a block, or a stride keeping about 2^18 of them)
+// shared among every lane of the pass; each workgroup's sum of their
+// colours' channels and their count into its first sample's words 16 and
+// 17 (its second sample's zero). The probes' own mean exact value, taken
+// before, swung with the few probes that met a bright light or sky (the
+// leak scene: 17–25% high over a check's 4,096 blocks).
+fn err_grid_sum(wg: u32, li: u32) {
+    let w = u32(camera.params.x);
+    let h = u32(camera.params.y);
+    let b = ((vc.extra.x >> 20u) & 7u) + 1u;
+    let st = max(b, u32(ceil(sqrt(f32(w * h) / 262144.0))));
+    let gw = max(w / st, 1u);
+    let gh = max(h / st, 1u);
+    let lanes = 64u * ((vc.extra.z + 1u) / 2u);
+    var sum = 0.0;
+    var count = 0.0;
+    for (var i = 64u * wg + li; i < gw * gh; i += lanes) {
+        let x = (i % gw) * st + st / 2u;
+        let y = (i / gw) * st + st / 2u;
+        let c = colors[min(y, h - 1u) * w + min(x, w - 1u)].xyz;
+        sum += c.x + c.y + c.z;
+        count += 1.0;
+    }
+    err_bounce_wg[li] = vec3<f32>(sum, count, 0.0);
+    workgroupBarrier();
+    if (li == 0u) {
+        var t = vec2<f32>(0.0);
+        for (var q = 0u; q < 64u; q++) { t += err_bounce_wg[q].xy; }
+        let k = 2u * wg;
+        if (k < vc.extra.z) {
+            err_probes[32u * k + 16u] = t.x;
+            err_probes[32u * k + 17u] = t.y;
+        }
+        if (k + 1u < vc.extra.z) {
+            err_probes[32u * k + 48u] = 0.0;
+            err_probes[32u * k + 49u] = 0.0;
+        }
+    }
+    workgroupBarrier();
+}
+
 // Lane `j`'s two of the 64 points on light `l` (`err_sample`'s grid): the
 // weight of each, and whether its ray is open (`err_paths_open`), into its
 // `err_red`.
@@ -2483,6 +2525,7 @@ fn hw_vc_error_paths(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invoca
             if (dot(d, face) > 0.0) { total += err_path(e.p, d, e.mesh, &state); }
         }
     }
+    err_grid_sum(wg.x, li);
     err_paths_reduce(2u * wg.x, li, total);
     storageBarrier();
     if (j == 0u && k < vc.extra.z) { err_probe_finish(k); }
@@ -2507,6 +2550,7 @@ fn hw_vc_error_paths_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local
             if (dot(d, face) > 0.0) { total += err_path_movers(e.p, d, e.mesh, &state); }
         }
     }
+    err_grid_sum(wg.x, li);
     err_paths_reduce(2u * wg.x, li, total);
     storageBarrier();
     if (j == 0u && k < vc.extra.z) { err_probe_finish(k); }

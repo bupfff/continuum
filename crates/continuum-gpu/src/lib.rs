@@ -170,7 +170,7 @@ pub use renderer::{Renderer, RendererOptions};
 #[doc(hidden)]
 pub use stream::lighting_package_bytes;
 pub use stream::{Level, LevelSource, Levels, StreamOptions, StreamStats};
-pub use vcache::{CacheOptions, CacheStats};
+pub use vcache::{CacheOptions, CacheStats, ErrorStop};
 
 // Experiment-only: used by the gates in `experiments/`, not part of the
 // library's surface.

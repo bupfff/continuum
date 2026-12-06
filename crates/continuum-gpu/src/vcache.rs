@@ -139,6 +139,8 @@ const MAX_PROBES: u32 = 8192;
 const DIAL_BUDGET: u32 = 8;
 const DIAL_PROBES: u32 = 512;
 const QUIET_FRAMES: usize = 8;
+/// The error stop's check (M39 gate 2): held frames whose probes pool.
+const STOP_FRAMES: u32 = 8;
 const PROBE_BYTES: u64 = 128;
 /// Flags a missing list's slot as a bounce sample's want (the shader's
 /// `BOUNCE_WANT`, M14 gate 8).
@@ -622,6 +624,22 @@ pub struct CacheOptions {
     /// With `error_target`: the frame period the dial may raise frames to,
     /// in milliseconds (50 by default).
     pub error_frame_ms: f32,
+    /// The error stop (M39 gate 2; 0, the default: off): ε, the shown
+    /// image's relative RMSE from the scene's lighting with every bounce
+    /// (the probes' report with `error_paths`; with none, from its direct
+    /// light and sky as M4 gate 13's) at which the cache stops working.
+    /// Probes (`error_probes`, 512 if 0) report each frame while it bakes.
+    /// Once the latest report's bound is under ε, or nothing is left to
+    /// bake, the bake stops (nothing baked or evicted: the image holds
+    /// still) and the held frames' probes are pooled; after
+    /// `STOP_FRAMES` of them the pooled bound decides: at most ε, the frame
+    /// is met ([`ErrorStop::Met`]) and the probes stop too; above ε with
+    /// work left, the bake resumes; above ε with none, the view settled
+    /// above ε ([`ErrorStop::Unmet`]) and the probes stop. Any change (the
+    /// camera, a mover, a light or its colour, a deforming pose, the size)
+    /// sets it working again. Not with streamed lighting levels; with
+    /// `error_target` untested.
+    pub error_stop: f32,
     /// Experiments only: glossy reflection rays for materials (M10 gate 2;
     /// on by default).
     #[doc(hidden)]
@@ -686,14 +704,25 @@ fn probe_samples(options: &CacheOptions) -> u32 {
 /// Per probe (a block of samples, M39): its squared difference summed over
 /// channels (the block's mean differences from each half's exact colour,
 /// multiplied; without paths the halves are the same, and with one sample
-/// a block this is M4 gate 13's) and its mean exact value summed over
-/// channels.
+/// a block this is M4 gate 13's) and its exact value summed over channels.
+/// With paths (M39 gate 2) the exact value is the shown image's mean (the
+/// paths pass's grid of pixels, words 16 and 17) less the block's mean
+/// difference, so the estimate's denominator is the image's mean exact
+/// value; before, the probes' own exact values swung with the few that met
+/// a bright light or sky.
 fn probe_blocks(words: &[[f32; 32]], options: &CacheOptions) -> (Vec<f64>, Vec<f64>) {
     let b = options.error_block.clamp(1, 8) as usize;
+    let grid = if options.error_paths > 0 {
+        let (sum, count) = words.iter().fold((0.0f64, 0.0f64), |(s, c), q| {
+            (s + q[16] as f64, c + q[17] as f64)
+        });
+        (count > 0.0).then(|| sum / count)
+    } else {
+        None
+    };
     let (mut d, mut s) = (Vec::new(), Vec::new());
     for block in words.chunks(b * b) {
         let n = block.len() as f64;
-        s.push(block.iter().map(|q| q[13] as f64).sum::<f64>() / n);
         let mut a = [0.0f64; 3];
         let mut c = [0.0f64; 3];
         for q in block {
@@ -703,6 +732,10 @@ fn probe_blocks(words: &[[f32; 32]], options: &CacheOptions) -> (Vec<f64>, Vec<f
             }
         }
         d.push((0..3).map(|k| a[k] * c[k]).sum());
+        s.push(match grid {
+            Some(mean) => mean - (0..3).map(|k| 0.5 * (a[k] + c[k])).sum::<f64>(),
+            None => block.iter().map(|q| q[13] as f64).sum::<f64>() / n,
+        });
     }
     (d, s)
 }
@@ -773,6 +806,7 @@ impl Default for CacheOptions {
             error_block: 1,
             error_target: 0.0,
             error_frame_ms: 50.0,
+            error_stop: 0.0,
             glossy_rays: true,
             hardware_shading: true,
             self_spacing: 0.01,
@@ -780,6 +814,27 @@ impl Default for CacheOptions {
             light_ratio: true,
         }
     }
+}
+
+/// Where the error stop ([`CacheOptions::error_stop`], M39 gate 2) stood
+/// as a frame was planned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ErrorStop {
+    /// Without the error stop.
+    #[default]
+    Off,
+    /// The bake runs; the probes report each frame.
+    Working,
+    /// The bake is stopped and the image held while the held frames'
+    /// probes pool.
+    Checking,
+    /// The pooled bound was at most ε: nothing is baked and no probes run
+    /// until a change.
+    Met,
+    /// Nothing was left to bake and the pooled bound was above ε (the view
+    /// settled above it): nothing is baked and no probes run until a
+    /// change.
+    Unmet,
 }
 
 /// What the cache did in one frame.
@@ -898,6 +953,15 @@ pub struct CacheStats {
     /// The dial's push as the frame was planned (0: the caller's frame
     /// target and budgets; 1: `error_frame_ms` and the raised cap).
     pub dial: f32,
+    /// The error stop (M39 gate 2) as the frame was planned.
+    pub stop: ErrorStop,
+    /// With the error stop: the last check's pooled estimate of the held
+    /// image's relative RMSE (as `error_estimate`; 0 before any check).
+    pub stop_estimate: f32,
+    /// The last check's pooled one-sided 95% bound (as `error_bound`).
+    pub stop_bound: f32,
+    /// The probe blocks the last check pooled.
+    pub stop_probes: u32,
     /// World-space bounce cells (M35): cells made in the frame.
     pub cells_made: u32,
     /// Cells gathered in the frame.
@@ -1605,6 +1669,23 @@ pub(crate) struct VirtualCache {
     view_frame: u32,
     probing: bool,
     lagging: bool,
+    /// The error stop (M39 gate 2): its state; the first frame planned in
+    /// the current check; the frame of the last change (reports on frames
+    /// before it do not count); no check begun before this frame (after one
+    /// that failed); whether a change was made since the last frame
+    /// planned; the check's pooled probes (squared differences, exact
+    /// values) and held frames read back, and whether any of those asked
+    /// for pages; the last check's estimate, bound and probes.
+    stop: ErrorStop,
+    stop_since: u32,
+    stop_changed: u32,
+    stop_wait: u32,
+    touched: bool,
+    stop_d: Vec<f64>,
+    stop_s: Vec<f64>,
+    stop_frames: u32,
+    stop_asked: bool,
+    stop_result: (f32, f32, u32),
     /// Stable indices of objects that have moved (for the sky ledger).
     mover_ids: HashMap<u32, u32>,
     /// Movers under a sky: slots whose sky to re-bake, each with the frame
@@ -1805,7 +1886,7 @@ impl VirtualCache {
     ) -> Self {
         let mut options = options;
         // The error-first dial needs probes (M30).
-        if options.error_target > 0.0 && options.error_probes == 0 {
+        if (options.error_target > 0.0 || options.error_stop > 0.0) && options.error_probes == 0 {
             options.error_probes = DIAL_PROBES;
         }
         // Bounces 0: two without a sky or environment, one under one.
@@ -2314,6 +2395,20 @@ impl VirtualCache {
             view_frame: 0,
             probing: false,
             lagging: false,
+            stop: if options.error_stop > 0.0 {
+                ErrorStop::Working
+            } else {
+                ErrorStop::Off
+            },
+            stop_since: 0,
+            stop_changed: 0,
+            stop_wait: 0,
+            touched: false,
+            stop_d: Vec::new(),
+            stop_s: Vec::new(),
+            stop_frames: 0,
+            stop_asked: false,
+            stop_result: (0.0, 0.0, 0),
             mover_ids: HashMap::new(),
             append_pages,
             alloc_frame: vec![0; options.pages as usize],
@@ -2571,11 +2666,23 @@ impl VirtualCache {
         if self.probes() == 0 {
             return false;
         }
+        // The error stop (M39 gate 2): while working or checking.
+        if self.options.error_stop > 0.0 {
+            return matches!(self.stop, ErrorStop::Working | ErrorStop::Checking);
+        }
         if self.options.error_target <= 0.0 {
             return true;
         }
+        !self.quiet()
+    }
+
+    /// Whether the cache is quiet (M30): the last `QUIET_FRAMES` frames
+    /// read back asked for and baked nothing, the frames since planned no
+    /// bake, nothing waits in a queue, nothing moved and the camera held
+    /// still.
+    fn quiet(&self) -> bool {
         let latest = self.latest as usize;
-        let quiet = latest >= QUIET_FRAMES
+        latest >= QUIET_FRAMES
             && self.view_frame + (QUIET_FRAMES as u32) < self.frame
             && self.log[latest - QUIET_FRAMES..latest].iter().all(|s| {
                 s.requests == 0
@@ -2598,8 +2705,87 @@ impl VirtualCache {
             && self.retry.is_empty()
             && self.bounce_queue.is_empty()
             && self.sky_due.is_empty()
-            && self.lit_waiting.is_empty();
-        !quiet
+            && self.lit_waiting.is_empty()
+    }
+
+    /// A change that may alter the shown image (M39 gate 2: the error stop
+    /// starts working again): a mover placed, a light moved or re-coloured,
+    /// a deforming pose, the size.
+    pub(crate) fn touch(&mut self) {
+        self.touched = true;
+    }
+
+    /// Whether the bake is stopped this frame (the error stop holds the
+    /// image, M39 gate 2).
+    fn held(&self) -> bool {
+        matches!(
+            self.stop,
+            ErrorStop::Checking | ErrorStop::Met | ErrorStop::Unmet
+        )
+    }
+
+    /// The error stop (M39 gate 2), before the frame is planned: from the
+    /// reports read back, whether it bakes.
+    fn stop_update(&mut self) {
+        let eps = self.options.error_stop;
+        if eps <= 0.0 {
+            return;
+        }
+        let frame = self.frame;
+        // A change since the last frame planned, the camera's, or deforming
+        // objects' lighting catching up: working again; reports on frames
+        // before it no longer count.
+        if std::mem::take(&mut self.touched) || self.view_frame == frame || self.lagging {
+            self.stop = ErrorStop::Working;
+            self.stop_changed = frame;
+            return;
+        }
+        match self.stop {
+            ErrorStop::Off | ErrorStop::Working => {
+                let changed = self.stop_changed;
+                let under = (self.latest as usize)
+                    .checked_sub(1)
+                    .and_then(|i| self.log.get(i))
+                    .is_some_and(|s| s.frame >= changed && s.probed && s.error_bound <= eps);
+                if (under && frame >= self.stop_wait) || self.quiet() {
+                    self.stop = ErrorStop::Checking;
+                    self.stop_since = frame;
+                    self.stop_d.clear();
+                    self.stop_s.clear();
+                    self.stop_frames = 0;
+                    self.stop_asked = false;
+                }
+            }
+            ErrorStop::Checking => {
+                if self.stop_frames >= STOP_FRAMES {
+                    let (e, b) = probe_error(&self.stop_d, &self.stop_s);
+                    self.stop_result = (e, b, self.stop_d.len() as u32);
+                    self.stop = if b <= eps {
+                        ErrorStop::Met
+                    } else if !self.stop_asked && !self.work_pending() {
+                        ErrorStop::Unmet
+                    } else {
+                        self.stop_wait = frame + STOP_FRAMES;
+                        ErrorStop::Working
+                    };
+                }
+            }
+            ErrorStop::Met | ErrorStop::Unmet => {}
+        }
+    }
+
+    /// Whether any bake waits in a queue (M39 gate 2).
+    fn work_pending(&self) -> bool {
+        !self.retry.is_empty()
+            || !self.bounce_queue.is_empty()
+            || !self.sky_due.is_empty()
+            || !self.hit_pending.is_empty()
+            || !self.lit_waiting.is_empty()
+            || !self.lit_pending.is_empty()
+            || self.deferred
+            || self.bounce_dirty
+            || self.overflowed.is_some()
+            || self.lagging
     }
 
     /// Whether slot `slot`'s page as shown in frame `frame` may still
@@ -2865,7 +3051,8 @@ impl VirtualCache {
         // Bounce light's ledger (M22): charges when something moved; then,
         // every eighth still frame, a drain until one lists nothing.
         self.bounce_pass = None;
-        if self.bounce_ledger {
+        let held = self.held();
+        if self.bounce_ledger && !held {
             if moved > 0 {
                 self.bounce_pass = Some(false);
                 self.bounce_dirty = true;
@@ -3005,6 +3192,10 @@ impl VirtualCache {
             probed: self.probing,
             lagging: self.lagging,
             dial: self.dial,
+            stop: self.stop,
+            stop_estimate: self.stop_result.0,
+            stop_bound: self.stop_result.1,
+            stop_probes: self.stop_result.2,
             pages_baked: self.bake_list.len() as u32,
             texels_baked: self.texels,
             sky_samples: self.sky_samples.len() as u32,
@@ -3020,7 +3211,7 @@ impl VirtualCache {
             evicting: std::mem::take(&mut self.evicting),
             waiting: std::mem::take(&mut self.waiting),
             moved: moved.max(lit as u32),
-            stale_pass: moved > 0 || self.deferred,
+            stale_pass: !held && (moved > 0 || self.deferred),
             indirect_samples: self.indirect_jobs.len() as u32,
             sky_rebaked: self.sky_rebaked,
             ..Default::default()
@@ -3032,11 +3223,15 @@ impl VirtualCache {
             6 * self.sky_samples.len() as u32,
             self.bake_list.len() as u32,
             // The stale pass runs while something moved, or while pages wait
-            // deferred.
-            moved.max(self.deferred as u32),
+            // deferred (not while the error stop holds the image).
+            if held {
+                0
+            } else {
+                moved.max(self.deferred as u32)
+            },
             // The ledger runs every frame with moving lights (it re-bakes
             // pages it set aside once wanted).
-            (self.moving > 0) as u32,
+            (self.moving > 0 && !held) as u32,
         ]
     }
 
@@ -3733,10 +3928,16 @@ impl VirtualCache {
         self.lit_wants.clear();
         self.lit_pins.clear();
         let requests = self.collect(device, slot);
-        self.release_waiting();
+        // The error stop (M39 gate 2): while it holds the image, nothing is
+        // baked or evicted.
+        self.stop_update();
+        let held = self.held();
+        if !held {
+            self.release_waiting();
+        }
         let now = self.frame;
         self.lit_bounce.retain(|&(_, until)| until >= now);
-        if self.overflowed.take().is_some() {
+        if !held && self.overflowed.take().is_some() {
             self.evict_marked(device);
         }
         // The error-first dial (M30): pushed while the latest read-back
@@ -3874,11 +4075,15 @@ impl VirtualCache {
             self.merge_used(bytemuck::cast_slice(&raw));
             self.queue_stale(EVICT_AGE);
         }
-        if self.map.len() as f32 > EVICT_ABOVE * self.options.pages as f32 {
+        if !held && self.map.len() as f32 > EVICT_ABOVE * self.options.pages as f32 {
             self.evicted += self.evict_queued(EVICT_PER_FRAME, EVICT_AGE);
         }
         self.evicting += evicting.elapsed();
-        self.plan(device, requests);
+        if held {
+            self.plan_clear();
+        } else {
+            self.plan(device, requests);
+        }
         // The movers' re-bake of pages in view and the moving lights' ledger
         // (M38): what fits half the time from quiet frames' period to the
         // longest frame planned (`error_frame_ms`, or what frames take with
@@ -3906,11 +4111,14 @@ impl VirtualCache {
         .max(least)
         .max(resting)
         .min(self.append_jobs());
+        if held {
+            self.rebake_cap = 0;
+        }
         // World-space bounce cells (M35): what the budget leaves after the
         // pages, at least `CELL_FLOOR` (cells made since the counters were
         // read back are not counted yet).
         self.cells_now = 0;
-        if self.options.bounce_cells {
+        if self.options.bounce_cells && !held {
             // With a frame target and a measured gather: the time the model
             // leaves after the pages planned; else the units the budget
             // leaves, `CELL_COST` each.
@@ -4177,6 +4385,25 @@ impl VirtualCache {
             let p: &[f32] = bytemuck::cast_slice(&raw[at..at + probes * PROBE_BYTES as usize]);
             probe_words.extend(p.as_chunks::<32>().0.iter().copied());
             let (d, s) = probe_blocks(&probe_words, &self.options);
+            // Diagnostics: `CONTINUUM_DUMP_PROBES=<file>` appends each
+            // error stop's held frame's number and probe words (M39 gate 2).
+            if self.stop == ErrorStop::Checking
+                && frame >= self.stop_since
+                && let Some(path) = std::env::var_os("CONTINUUM_DUMP_PROBES")
+            {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    let mut bytes = Vec::with_capacity(8 + probe_words.len() * 128);
+                    bytes.extend_from_slice(&frame.to_le_bytes());
+                    bytes.extend_from_slice(&(probe_words.len() as u32).to_le_bytes());
+                    bytes.extend_from_slice(bytemuck::cast_slice(&probe_words));
+                    f.write_all(&bytes).ok();
+                }
+            }
             // Diagnostics: `CONTINUUM_TRACE_PATHS=1` prints the probes'
             // means (M39): exact, shown less each half, each half's paths.
             if std::env::var_os("CONTINUUM_TRACE_PATHS").is_some() {
@@ -4229,6 +4456,16 @@ impl VirtualCache {
             record.error_estimate = e;
             record.error_bound = b;
             record.error_probes = probe_words.iter().filter(|q| q[14] > 0.0).count() as u32;
+            // The error stop's check (M39 gate 2): the held frames' probes
+            // pool (one image).
+            if self.stop == ErrorStop::Checking && frame >= self.stop_since {
+                self.stop_d.extend_from_slice(&d);
+                self.stop_s.extend_from_slice(&s);
+                self.stop_frames += 1;
+            }
+        }
+        if self.stop == ErrorStop::Checking && frame >= self.stop_since && count > 0 {
+            self.stop_asked = true;
         }
         self.appended = 0.8 * self.appended + 0.2 * appended as f32;
         self.last_appended = appended;
@@ -4824,7 +5061,8 @@ impl VirtualCache {
         !self.sky_due.is_empty()
     }
 
-    fn plan(&mut self, device: &wgpu::Device, requests: Vec<([u32; 3], u32)>) {
+    /// An empty plan: nothing baked this frame.
+    fn plan_clear(&mut self) {
         self.sky_rebaked = 0;
         self.skies_planned.clear();
         self.bake_list.clear();
@@ -4837,6 +5075,10 @@ impl VirtualCache {
         self.area_listed = 0;
         self.spent = 0;
         self.spent_by_mip = [0; 8];
+    }
+
+    fn plan(&mut self, device: &wgpu::Device, requests: Vec<([u32; 3], u32)>) {
+        self.plan_clear();
         // Resident pages shown without bounce samples, or wanted with more
         // bounces than they hold (M10 gate 25): schedule them, now.
         for (k, priority) in &requests {

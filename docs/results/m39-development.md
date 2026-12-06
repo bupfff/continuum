@@ -218,3 +218,136 @@ Criterion 1: 7 of 9: **fail**. Criterion 2: 9 of 9: pass.
   the product of the two halves' differences from a fixed image, unbiased
   for its squared error, is the same idea applied to a deterministic
   image. Not yet checked for an earlier use in this exact form.
+
+# M39 gate 2 development: the bound drives the work
+
+Gate stub: `experiments/room3d/src/bin/m39_gate2.rs` (5debd64). Dev
+tools: `m39_dev`'s `M39_CURVE=1` (before the stub) and the gate binary's
+`M39G2_CASES` (after it).
+
+## Before the stub: the curves (`M39_CURVE=1`, `out/m39/curves1.out`)
+
+Each case run cold (or from the previous state settled) until settled,
+every frame measured against its Cycles reference (gate 1's, 64 bounces)
+and reported by the probes (512 blocks of 4×4, 64 paths). Per ε, the
+frame where the actual error first falls under it, where one frame's bound
+does, where three frames' bounds in a row do, the actual error there, and
+the share of the case's work and time spent by then.
+
+| Case | Settled actual | ε 1.25× settled: work there | ε 2×: work there |
+|---|---|---|---|
+| leak cold | 6.46% | 0.50 | 0.13 |
+| leak E1 | 5.53% | 0.61 | 0.23 |
+| leak E2 | 16.83% | 0.74 | 0.54 |
+| leak E3 | 7.46% | 0.95 | 0.92 |
+| clay Sponza | 36.27% | 0.12 | 0.06 |
+| field | 2.62% | 0.88 | 0.38 |
+
+- One frame's bound under ε stops early and wrongly often: the field at
+  1.25× (bound under at frame 89, actual there 3.94% against ε 3.27%),
+  E3 at 3× (frame 22, 28.34% against 22.39%). One frame's 512 probes on a
+  changing image have heavy tails. Three in a row helped but cost frames.
+  This is why the stub pools the probes of held frames (the image is the
+  same, so the probes add up) instead of trusting one frame.
+- The work saved is large where the image converges early (clay Sponza,
+  a cold leak start) and small after a large edit (E3 spends 92% of its
+  work before its actual error reaches even 2× settled): what the gate's
+  work criterion summed over cases tests.
+
+## What was built
+
+- **`CacheOptions::error_stop`** (ε; 0, the default, off) and
+  **`ErrorStop`** (`Off`, `Working`, `Checking`, `Met`, `Unmet`) in
+  `CacheStats::stop`, with `stop_estimate`, `stop_bound`, `stop_probes`
+  (the pooled report). Turns the probes on (512 if `error_probes` is 0),
+  as `error_target` does.
+- **The state machine** (`stop_update`, at the start of each frame):
+  - Working: the bake runs as without it; the probes report each frame.
+    Checking starts once the latest report (of a frame since the last
+    change) has its bound at most ε, or once the cache is quiet (M30's
+    test: eight frames with nothing baked).
+  - Checking (**held**): no plan, no bake, no eviction, no re-bake for
+    movers, no stale pass, no bounce or moving-light ledger; the image
+    holds still. The held frames' probes pool their squared differences
+    and denominators.
+  - After 8 pooled frames: bound at most ε → **met**; else, if no probe
+    asked for a page while held and no queue holds work → **unmet**; else
+    Working again, with the next check at least 8 frames later.
+  - Met and unmet run no probes and no bake until a change: the camera,
+    the size, a light, a mover, a deforming pose (`touch()` from
+    `InstancedRenderer`'s setters), or deforming objects' lighting
+    lagging.
+- **The denominator** (found in development, below): with paths, each
+  probe pass also sums the shown colours over a whole-image grid (at most
+  262,144 pixels, a stride of at least the block; `err_grid_sum` in
+  `hw_visibility.wgsl`, written to the first sample's words 16–17 of each
+  workgroup). The relative error's denominator is now that mean less the
+  probes' mean difference (shown − exact), instead of the probes' own mean
+  exact colour.
+- `m39_gate2`'s `M39G2_SAVE=1` writes each stop's held image
+  (`out/m39/g2_<case>.f32`); `CONTINUUM_DUMP_PROBES=<file>` appends each
+  held frame's probe words (a diagnostic).
+
+## Findings on the way
+
+- **The probe passes were built only for `error_probes` or
+  `error_target`:** with `error_stop` alone none ran. Fixed in
+  `InstancedRenderer`.
+- **A harness bug, not the renderer's:** after an edit, `stats()` still
+  returned the previous state's met record until the edit's first frame
+  was read back, so B "stopped" at once (the first dev run: E1 met with an
+  actual 112.6%, E2 never stopping in the window). The gate now takes a
+  stop only from a record of a frame since the event.
+- **The denominator** (the leak session's E3, the door opened: estimate
+  0.77–0.80× of the actual in three runs, 16.47% against 20.62% at a
+  met 20%): dumped the held frames' probe words
+  (`CONTINUUM_DUMP_PROBES`) and compared with Cycles region by region.
+  The squared differences were right; the denominator was 17–25% high,
+  because a few probes fell on the bright light fittings and the sunlit
+  floor, and the probes' mean exact colour stood for the image's mean.
+  The image's mean (the relative RMSE's denominator against Cycles) now
+  comes from a grid over the whole shown image less the probes' mean
+  difference (above). Offline on the dumped probes: 16.47% → about
+  20.5% against 20.62%. After it (dev run 5), E3 at 20% stops at frame
+  59 with the pooled estimate 14.78% against the actual 15.18%.
+
+## Development numbers (one run each; `M39G2_CASES`)
+
+At full size as the gate runs them. Dev runs 2–4 (before the denominator
+fix) had the leak session at 20% with one met stop over ε (E3: 21.23%,
+21.02%, 20.62%) and the session's work at 0.61–0.62× A's. After the fix
+(dev runs 5 and 6, the leak session then the cold starts):
+
+| Case | ε | Stop (frame) | Pooled est. | Bound | Actual | Work B / A |
+|---|---|---|---|---|---|---|
+| room cold | 12.18% | met (18) | 7.70% | 7.84% | 7.41% | 134k / 2493k (0.05) |
+| room cold | 7.61% | met (23) | 7.12% | 7.26% | 6.96% | 368k / 2493k (0.15) |
+| room cold | 4.57% | unmet (79) | 6.21% | 6.36% | 6.09% | 2495k / 2493k |
+| clay cold | 72.54% | met (14) | 69.23% | 70.42% | 69.19% | 123k / 7145k (0.02) |
+| clay cold | 45.34% | met (19) | 43.81% | 44.47% | 43.86% | 469k / 7145k (0.07) |
+| clay cold | 27.20% | unmet (123) | 36.04% | 36.49% | 36.27% | 7145k / 7145k |
+| field cold | 5.24% | met (75) | 4.66% | 4.98% | 4.82% | 5049k / 14657k (0.34) |
+| field cold | 3.28% | met (185) | 2.56% | 2.78% | 2.96% | 11506k / 14657k (0.79) |
+| field cold | 1.97% | unmet (221) | 2.21% | 2.34% | 2.62% | 14657k / 14657k |
+| leak cold | 20% | met (17) | 12.13% | 13.23% | 11.00% | 131k / 4831k (0.03) |
+| leak E1 | 20% | met (13) | 12.71% | 13.23% | 12.48% | 525k / 5105k (0.10) |
+| leak E2 | 20% | met (54) | 17.79% | 18.31% | 17.00% | 5493k / 5404k (1.02) |
+| leak E3 | 20% | met (59) | 14.78% | 15.12% | 15.18% | 10376k / 11220k (0.92) |
+| leak cold | 10% | met (20) | 9.23% | 9.47% | 8.82% | 491k / 4831k (0.10) |
+| leak E1 | 10% | met (16) | 9.03% | 9.37% | 8.49% | 891k / 5105k (0.17) |
+| leak E2 | 10% | unmet (70) | 17.07% | 17.55% | 17.01% | 6317k / 5404k (1.17) |
+| leak E3 | 10% | met (58) | 6.96% | 7.18% | 7.93% | 10172k / 11220k (0.91) |
+
+Every met stop at most ε (worst 0.97 ε); every unmet one with its bound
+above ε; every case quiet for the 16 frames after its stop. Work summed
+over the cases: 0.43 at the looser ε, 0.59 at the tighter (the leak
+session alone 0.62 and 0.67).
+
+- After a large edit the stop saves little: E2 and E3 spend 0.9–1.2× A's
+  work. Once working, the bake does all it is asked, including what the
+  held earlier states left; and their images reach ε only near the end of
+  the bake (the curves above). Saving there needs the probes to say where
+  to bake (the error is local: the stale shadow and blotchy pages around
+  the opened door, `out/m39/g2_leak_E3_*.f32`), not only when to stop.
+- E2 at 10% does more work than A (1.17×): it works, checks, works
+  again until the queues are empty, about 8 frames of re-checks a cycle.

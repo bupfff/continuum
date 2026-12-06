@@ -32,6 +32,10 @@ fn main() -> std::io::Result<()> {
     let probes = num("M39_PROBES", 512);
     let frames = num("M39_FRAMES", 600) as usize;
     let builds = cases(&assets);
+    // `M39_CURVE=1` (M39 gate 2's design): error curves after an event.
+    if std::env::var_os("M39_CURVE").is_some() {
+        return curves(&builds, &only, probes, paths, frames);
+    }
     // `M39_NOISE=1`: the field's gate reference (64 bounces, 1,024 samples,
     // seed 1) against a second seed: each image's own noise, relative.
     if std::env::var_os("M39_NOISE").is_some() {
@@ -218,6 +222,240 @@ fn main() -> std::io::Result<()> {
             100.0 * relative_rmse(&ours, &cycles),
             rec.error_probes,
             last_ms
+        );
+    }
+    Ok(())
+}
+
+/// A 2560×1440 image averaged 4×4 to 640×360.
+fn average(colors: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    (0..QW * QH)
+        .map(|i| {
+            let (x, y) = (i % QW, i / QW);
+            let mut sum = [0.0f32; 3];
+            for dy in 0..SS {
+                for dx in 0..SS {
+                    let c = colors[((y * SS + dy) * QW * SS + x * SS + dx) as usize];
+                    (0..3).for_each(|k| sum[k] += c[k]);
+                }
+            }
+            sum.map(|v| v / (SS * SS) as f32)
+        })
+        .collect()
+}
+
+/// One frame of a curve: its log index, its actual error, its time (ms).
+type Point = (usize, f64, f64);
+
+/// Frames at `camera` until settled (at most `frames`), each frame's actual
+/// error against `reference` (peeked: the cache is not disturbed).
+fn run_curve(
+    r: &mut continuum_gpu::Renderer,
+    view: &continuum_gpu::wgpu::TextureView,
+    camera: continuum_gpu::Camera,
+    reference: &[[f32; 3]],
+    frames: usize,
+) -> Vec<Point> {
+    let mut points = Vec::new();
+    for f in 1..=frames {
+        let t = Instant::now();
+        r.render(camera, view);
+        r.wait();
+        guard(t, "m39 curve");
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let actual = relative_rmse(&average(&r.peek_colors()), reference);
+        points.push((r.cache_log().len(), actual, ms));
+        if f > 32 && r.is_settled(32) {
+            break;
+        }
+    }
+    points
+}
+
+/// Prints one curve's summary and writes its frames to `csv`.
+fn summarize(
+    name: &str,
+    r: &mut continuum_gpu::Renderer,
+    view: &continuum_gpu::wgpu::TextureView,
+    camera: continuum_gpu::Camera,
+    points: &[Point],
+    csv: &Path,
+) {
+    for _ in 0..3 {
+        r.render(camera, view);
+        r.wait();
+    }
+    let log = r.cache_log();
+    let rows: Vec<(f64, f64, f64, u32, u32, f64)> = points
+        .iter()
+        .map(|&(at, actual, ms)| {
+            let s = &log[at - 1];
+            (
+                s.error_estimate as f64,
+                s.error_bound as f64,
+                actual,
+                s.spent,
+                s.pages_baked + s.indirect_samples + s.sky_rebaked + s.rebaked_pages,
+                ms,
+            )
+        })
+        .collect();
+    let mut text = String::from("frame,estimate,bound,actual,spent,work_items,ms\n");
+    for (k, r) in rows.iter().enumerate() {
+        text += &format!(
+            "{},{:.5},{:.5},{:.5},{},{},{:.2}\n",
+            k + 1,
+            r.0,
+            r.1,
+            r.2,
+            r.3,
+            r.4,
+            r.5
+        );
+    }
+    std::fs::write(csv, text).ok();
+    let n = rows.len();
+    let last_work = rows.iter().rposition(|r| r.4 > 0).map_or(0, |k| k + 1);
+    let total: f64 = rows.iter().map(|r| r.3 as f64).sum();
+    let ms_total: f64 = rows.iter().map(|r| r.5).sum();
+    let settled = rows[n - 1].2;
+    println!(
+        "\n### {name}: {n} frames ({:.1} s), last work at frame {last_work}, settled actual {:.2}%, estimate {:.2}%, bound {:.2}%\n",
+        ms_total / 1e3,
+        100.0 * settled,
+        100.0 * rows[n - 1].0,
+        100.0 * rows[n - 1].1
+    );
+    println!(
+        "| ε | ε / settled | actual ≤ ε at | bound ≤ ε at (1) | actual there | bound ≤ ε ×3 at | actual there | work there / total | ms there / total |"
+    );
+    println!("|---|---|---|---|---|---|---|---|---|");
+    let work_to = |f: usize| rows[..f].iter().map(|r| r.3 as f64).sum::<f64>() / total.max(1.0);
+    let ms_to = |f: usize| rows[..f].iter().map(|r| r.5).sum::<f64>() / ms_total;
+    for m in [1.1, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0] {
+        let eps = m * settled;
+        let truth = rows.iter().position(|r| r.2 <= eps);
+        let one = rows.iter().position(|r| r.1 > 0.0 && r.1 <= eps);
+        let three = (2..n).find(|&k| (k - 2..=k).all(|j| rows[j].1 > 0.0 && rows[j].1 <= eps));
+        let f = |p: Option<usize>| p.map_or("—".to_string(), |k| (k + 1).to_string());
+        let a = |p: Option<usize>| {
+            p.map_or("—".to_string(), |k| format!("{:.2}%", 100.0 * rows[k].2))
+        };
+        println!(
+            "| {:.2}% | {m:.2} | {} | {} | {} | {} | {} | {} | {} |",
+            100.0 * eps,
+            f(truth),
+            f(one),
+            a(one),
+            f(three),
+            a(three),
+            three.map_or("—".into(), |k| format!("{:.2}", work_to(k + 1))),
+            three.map_or("—".into(), |k| format!("{:.2}", ms_to(k + 1))),
+        );
+    }
+}
+
+/// `M39_CURVE=1`: per event (a cold start at the motion's stop view, or the
+/// leak scene's edits from settled), every frame's report against its
+/// actual error (Cycles at 64 bounces, gate 1's references), until settled.
+fn curves(
+    builds: &[(&'static str, Build)],
+    only: &str,
+    probes: u32,
+    paths: u32,
+    frames: usize,
+) -> std::io::Result<()> {
+    use room3d::edits;
+    let m39 = Path::new(env!("CARGO_MANIFEST_DIR")).join("out/m39");
+    let options = CacheOptions {
+        frame_target_ms: 0.0,
+        bake_budget: 120_000,
+        error_probes: probes,
+        error_paths: paths,
+        error_block: SS,
+        ..Default::default()
+    };
+    let deep = |samples| Depth {
+        bounces: 64,
+        samples,
+    };
+    let size = (QW * SS, QH * SS);
+    for name in only.split(',') {
+        if name == "leak" {
+            let session = edits::leak_objects();
+            let mut state = session.case.clone();
+            state.name = "leak_before";
+            state.movers.clear();
+            let mut r = continuum_gpu::Renderer::new(
+                continuum_gpu::MaskConeKernel::new().expect("GPU"),
+                continuum_gpu::wgpu::TextureFormat::Rgba8UnormSrgb,
+                size,
+                &session.case.scene,
+                session.case.origin,
+                &session.case.lights,
+                continuum_gpu::RendererOptions {
+                    moving_lights: session.moving_lights.clone(),
+                    ..session.case.options(options)
+                },
+            );
+            let view = target(&r, size);
+            let camera = session.case.camera;
+            let reference = reference_with(&state, camera, &m39, Some(deep(8192)))?;
+            let points = run_curve(&mut r, &view, camera, &reference, frames);
+            summarize(
+                "leak cold",
+                &mut r,
+                &view,
+                camera,
+                &points,
+                &m39.join("curve_leak_cold.csv"),
+            );
+            let names = ["leak_e1", "leak_e2", "leak_e3"];
+            for (k, step) in session.steps.iter().take(3).enumerate() {
+                let before = state.clone();
+                step.edit.apply(&mut state);
+                state.name = names[k];
+                step.edit.make(&mut r, &before);
+                let reference = reference_with(&state, camera, &m39, Some(deep(8192)))?;
+                let points = run_curve(&mut r, &view, camera, &reference, frames);
+                summarize(
+                    &format!("leak {}", &step.label[..2]),
+                    &mut r,
+                    &view,
+                    camera,
+                    &points,
+                    &m39.join(format!("curve_{}.csv", names[k])),
+                );
+            }
+            continue;
+        }
+        let (case, depth) = match name {
+            "clay" => {
+                let mut c = clay((builds.iter().find(|(n, _)| *n == "sponza").unwrap().1)());
+                c.name = "clay_sponza";
+                (c, deep(8192))
+            }
+            "field" => (
+                (builds.iter().find(|(m, _)| *m == "field").unwrap().1)(),
+                deep(1024),
+            ),
+            n => (
+                (builds.iter().find(|(m, _)| *m == n).expect("a scene").1)(),
+                deep(8192),
+            ),
+        };
+        let mut r = case.renderer(size, options);
+        let view = target(&r, size);
+        let camera = case.camera_at(1.0);
+        let reference = reference_with(&case, camera, &m39, Some(depth))?;
+        let points = run_curve(&mut r, &view, camera, &reference, frames);
+        summarize(
+            &format!("{name} cold"),
+            &mut r,
+            &view,
+            camera,
+            &points,
+            &m39.join(format!("curve_{name}_cold.csv")),
         );
     }
     Ok(())
