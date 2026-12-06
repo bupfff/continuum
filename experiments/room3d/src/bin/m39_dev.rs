@@ -32,6 +32,48 @@ fn main() -> std::io::Result<()> {
     let probes = num("M39_PROBES", 512);
     let frames = num("M39_FRAMES", 600) as usize;
     let builds = cases(&assets);
+    // `M39_NOISE=1`: the field's gate reference (64 bounces, 1,024 samples,
+    // seed 1) against a second seed: each image's own noise, relative.
+    if std::env::var_os("M39_NOISE").is_some() {
+        let case = (builds
+            .iter()
+            .find(|(m, _)| *m == "field")
+            .expect("a scene")
+            .1)();
+        let Reference::Field {
+            light, radiance, ..
+        } = case.reference.clone()
+        else {
+            panic!("the field's reference")
+        };
+        let m39 = Path::new(env!("CARGO_MANIFEST_DIR")).join("out/m39");
+        let depth = Depth {
+            bounces: 64,
+            samples: 1024,
+        };
+        let a = reference_with(&case, case.camera_at(1.0), &m39, Some(depth))?;
+        let b = room3d::cycles::render_instanced(
+            &case.scene,
+            case.origin,
+            light,
+            radiance,
+            case.sky.unwrap_or_default(),
+            case.camera_at(1.0),
+            (QW, QH),
+            1024,
+            64,
+            2,
+            &m39.join("cycles_field_64b_1024s_seed2"),
+        )?
+        .pixels;
+        let r = relative_rmse(&a, &b);
+        println!(
+            "field stop view, 1,024 samples: seeds 1 against 2 {:.2}%, each image's noise {:.2}%",
+            100.0 * r,
+            100.0 * r / 2f64.sqrt()
+        );
+        return Ok(());
+    }
     // `M39_PROFILE=1`: the probes' passes' GPU times at 1280×720 under the
     // defaults, settled (medians of 20 profiled frames).
     if std::env::var_os("M39_PROFILE").is_some() {

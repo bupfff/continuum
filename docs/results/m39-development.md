@@ -135,9 +135,15 @@ Criterion 1: 8 of 9 (the rehearsal's share of 23 of 25 is all 9):
   of 0.66): the stop's draw of probes fell 2.3 standard errors under the
   actual. The clay material is the same on both sides (Lambertian 0.5, no
   specular), so no unprobed term is known; the settled check is 0.99×.
-- The field's estimates run 0.87–0.91× of the actual; its reference has
-  1,024 samples (the others 8,192), whose noise adds to the actual error.
-  Not measured yet.
+- The field's estimates run 0.87–0.91× of the actual. Not the
+  reference's noise: its gate reference (1,024 samples, seed 1) against a
+  second seed differs by 0.41%, each image's noise 0.29% (`M39_NOISE=1`),
+  which moves 2.27% to 2.29%. Probes on the sky count no error
+  (correctly: exact is shown), and `vis.w` marks pixels showing a light,
+  not edges. The likely part: what the probes cannot see, the shown
+  surface itself differing from Cycles' (the grass's coverage and
+  proxies): the probes take the shown surface as given and check its
+  light. About 1.3% of the 2.62% (in quadrature).
 
 ### The pass's cost, broken down (profiled, Sponza / room, 64 paths)
 
