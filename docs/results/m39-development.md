@@ -351,3 +351,35 @@ session alone 0.62 and 0.67).
   the opened door, `out/m39/g2_leak_E3_*.f32`), not only when to stop.
 - E2 at 10% does more work than A (1.17×): it works, checks, works
   again until the queues are empty, about 8 frames of re-checks a cycle.
+
+## Rehearsal 1 (35b2cd6; `M39G2_REHEARSE=1`, 3.7 min; `out/m39/g2_rehearsal1.out`)
+
+Every counted case but clay Sponza; criterion 4 over one round of 30
+frames.
+
+| Scene (criterion 4) | ε | Settled | Met | Ratio |
+|---|---|---|---|---|
+| room | 12.18% | 5.37 ms | 5.40 ms | 1.006 |
+| field | 5.24% | — | not met in 600 frames | — |
+| textured Sponza | 48.00% | 23.46 ms | 23.90 ms | 1.019 |
+
+The stops matched the dev runs within a few tenths (E3 at 20%: met at
+frame 59, pooled 14.72% against an actual 15.09%; at 10%: frame 60,
+7.42% against 8.34%). Criteria: 1 **pass** (0 of 11 met stops over ε,
+the worst 0.92 ε); 2 **pass** (0.497 at the looser ε, 0.685 at the
+tighter, without clay Sponza, which the dev runs put at 0.02 and 0.07 of
+A's work); 3 **pass** (14 of 14 quiet after, 3 of 3 unreachable said
+unmet); 4 **fail** (the field).
+
+**The field's miss** (`M39_STOPTRACE=0.0524`, `out/m39/stoptrace_field*.out`):
+at 1280×720 under the defaults the field's per-pixel error (block 1) is
+not the 4×4-averaged image's that set ε. Traced to 1,200 frames, the
+probes' estimate sits at 31% while the default budget bakes 987 units (the
+same 47 pages) a frame, then falls to 5–10% once the budget grows; three
+checks pooled 7.92% / 8.87%, 6.67% / 7.42% and so on, never under 5.24%,
+and the cache never quiet enough to say unmet. Without the stop the same
+first 30 frames are identical (the plateau is the defaults' timing-driven
+budget, left at different frames on different runs: frame ~100 in one,
+~520 in another); after 700 frames the estimate there is 7.5% (bound
+8.9%). So criterion 4's ε for the field was set from the wrong
+configuration's settled error: a miss in the stub, not a tuning matter.

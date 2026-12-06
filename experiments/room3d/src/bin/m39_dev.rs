@@ -111,6 +111,54 @@ fn main() -> std::io::Result<()> {
         }
         return Ok(());
     }
+    // `M39_STOPTRACE=<ε>` (M39 gate 2's criterion 4): at 1280×720 under the
+    // defaults with `error_stop` ε, the stop's state and the reports every
+    // 25 frames and at each change of state.
+    if let Ok(eps) = std::env::var("M39_STOPTRACE") {
+        let eps: f32 = eps.parse().expect("ε");
+        for name in only.split(',') {
+            let case = (builds.iter().find(|(m, _)| *m == name).expect("a scene").1)();
+            let o = CacheOptions {
+                error_probes: probes,
+                error_paths: paths,
+                error_stop: eps,
+                ..Default::default()
+            };
+            let mut r = case.renderer((W, H), o);
+            let view = target(&r, (W, H));
+            let camera = case.camera_at(0.0);
+            let mut last = None;
+            let mut work = 0u64;
+            let every = num("M39_EVERY", 25) as usize;
+            println!("### {name} at ε {:.2}%", 100.0 * eps);
+            for i in 0..frames {
+                let t = Instant::now();
+                r.render(camera, &view);
+                r.wait();
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                let Some(s) = r.stats() else { continue };
+                work += s.spent as u64;
+                if last != Some(s.stop) || i % every == 0 {
+                    println!(
+                        "{i:4} (rec {:4}) {:?}: est {:.2}% bound {:.2}% probed {} | pooled {:.2}% / {:.2}% ({} probes) | spent {} baked {} | work {}k | {ms:.1} ms",
+                        s.frame,
+                        s.stop,
+                        100.0 * s.error_estimate,
+                        100.0 * s.error_bound,
+                        s.probed,
+                        100.0 * s.stop_estimate,
+                        100.0 * s.stop_bound,
+                        s.stop_probes,
+                        s.spent,
+                        s.pages_baked,
+                        work / 1000
+                    );
+                    last = Some(s.stop);
+                }
+            }
+        }
+        return Ok(());
+    }
     // `M39_COST=1`: the probes' cost at 1280×720 under the defaults (as the
     // gate's criterion 3, two interleaved rounds of 60 frames).
     if std::env::var_os("M39_COST").is_some() {
