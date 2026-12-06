@@ -535,7 +535,15 @@ For a window, see `apps/viewer`, which flies through a file with
     `error_bound`, a 95% upper bound on it, from probe pixels shaded both
     ways (M4 gate 13: the bound held in every check on that flight). It
     costs about 1 ms of GPU time a frame, needs hardware ray queries, and
-    leaves out bounce light.
+    leaves out bounce light unless `cache_options.error_paths` is set
+    (64; M39): then each probe's reference is the scene's lighting with
+    every bounce, by paths, and the report is the image's error against
+    it (against Cycles at 64 bounces the bound held in 24 of 25 checks,
+    the estimate 0.87–1.21× of the actual; under 2 ms a frame for 512
+    probes, `docs/results/m39-gate1.md`). For an image shown averaged
+    b×b, set `error_block` to b. Reflections beyond the lights' are not
+    probed: on glossy scenes the report says too little (textured Sponza
+    about half).
   - `cache_options.error_target` (experimental, M30; 0 by default) sets
     an error from the settled image to aim for, say 0.02. The probes then
     estimate that error (`settle_estimate`, `settle_bound`; bounce light

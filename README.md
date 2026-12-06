@@ -484,7 +484,8 @@ Along the way, four landmarks, each with its mechanism in place:
   shown matching one computed with everything loaded.
 - **Lighting you can trust in motion:** a moving sun costs what a still one
   does, every shown result within a certified bound; the renderer can
-  report each frame an estimate of its error with a 95% bound.
+  report each frame an estimate of its error with a 95% bound, with every
+  bounce of light (held in 24 of 25 checks against Cycles, M39).
 - **Detail smaller than a pixel, without shimmer:** objects carry small
   precomputed maps of their coverage from every direction, so a pixel at
   the horizon reads one image instead of hundreds of boulders

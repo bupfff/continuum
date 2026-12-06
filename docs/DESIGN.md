@@ -42,7 +42,7 @@ Every operation is one of these kinds (`docs/REVIEW.md` §3):
 | Consistent | rigid movers' invalidation (M9 G1); streamed lighting levels (M14 G4–G5); deforming objects once they stop | bit-identical to a recompute of the same discrete model, checked by equality |
 | Bounded against the model | a moving sun on a lattice (M9 G6); bounce light with movers (M22) | within a certified bound of a recompute |
 | Deterministic quadrature, measured | cone bins, hemicube bins of rays, area texels' rays, texel interpolation, prefiltering | no noise; bias measured against Cycles only |
-| Statistical | the error report (M4 G13) | an estimate and a one-sided 95% bound |
+| Statistical | the error report (M4 G13; with every bounce, M39) | an estimate and a one-sided 95% bound |
 | Heuristic | `bounce_settles`, `bounce_rest`, the sky later, page priorities | none |
 
 "Certified" always means against a recompute of the model, never against
@@ -174,6 +174,30 @@ settled renderers (it includes the settled cache's own 14–23% against exact
 lighting), 1.023× the flight. The lights' shares are taken by 64 hardware
 rays each over the light (the stub's cone walks were latency-bound, 6.6 ms).
 Off by default (about 1 ms of GPU time a frame).
+
+**With every bounce (M39, `CacheOptions::error_paths`, documented 64).**
+Each probe sample's reference becomes the scene's lighting with every
+bounce: the lights' shares as above, and its sky, bounce light and
+emission by paths from its own point (cosine-distributed about the mapped
+normal; Lambertian hits at their base colour with their emission; a point
+on each light at each hit with a shadow ray; the sky where a ray escapes;
+Russian roulette at every hit on the albedo's luminance; 64 bounces at
+most), in two independent halves A and B. A probe's squared difference
+is `Σ_c (shown − A)(shown − B)`: unbiased for the squared difference
+against the paths' limit, whatever their noise. Probes may cover b×b
+render pixels (`error_block`), averaged before squaring, for images shown
+supersampled. One pass does shares, paths and shading, two samples a
+workgroup. **M39 G1, passed** (`docs/results/m39-gate1.md`): against
+Cycles at 64 bounces in 25 checks (the room, clay Sponza and the field
+after motion; the leak scene through three edits; errors 2.6–158%), the
+bound held in 24 and the estimate was 0.87–1.21× of the actual in all;
++1.84 ms a frame at most for 512 probes. Not probed: reflections beyond
+the lights' (textured Sponza's estimate 0.45–0.69×), and the shown surface
+itself where coverage or proxies differ from Cycles' (the field's
+0.87–0.92×). Prior art (hedged): neural two-level Monte Carlo (2024) and
+neural radiance caching (Müller 2021) use sparse unbiased paths against a
+cache; Rousselle et al. (2012) two sample buffers for a filter's error.
+Here nothing is blended into the image: the paths only report it.
 
 ### 3.4 Prefiltered hybrid hierarchy (infrastructure)
 
@@ -2293,7 +2317,7 @@ environments are a fine niche).
 | Visibility's worst case (dense, thin, grazing, overlapping) | Cones capped at 4,096 visits after 13 ms (M5 G14); foliage (M32) | No sweep of cost against density or overlap |
 | Invalidation under change (movers, lights, doors, destruction, several bounces) | Rigid movers exact (0.84% of pages a frame); moving lights on a lattice (M9 G6); free re-colouring | Doors, deletion, bounce under motion (cells static only); worst case per edit |
 | Convergence after a change | Time to accuracy in the scorecard (E2) | Per edit |
-| A defensible error model | A 95% bound per frame from probes (M4 G13), direct light and sky | Empirical; no bounce light; no propagation across bounces |
+| A defensible error model | A 95% bound per frame from probes, every bounce (M39 G1: held in 24 of 25 checks against Cycles, 0.87–1.21×) | Reflections and the shown surface not probed; not yet driving the work; no propagation across bounces |
 | Streaming with off-screen influence | Certified (M14 G5–G7: 36,864 rocks, shadows within a 12 m margin) | Mostly done |
 | GPU execution on NVIDIA hardware | None | `docs/BENCHMARK.md`, needs funds |
 | Novelty against prior work | §9; cells cite Binder 2019, SHaRC, Ward | Add: neural radiance caching (Müller 2021), DDGI at scale (Majercik 2021), light field probes (2017), incremental instant radiosity (Laine 2007), neural visibility cache (JCGT 2025) |
@@ -2339,27 +2363,27 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-05, after M38 gate 1; v0.3.2 + M35–M38).**
+**Start here (updated 2026-12-06, after M39 gate 1; v0.3.2 + M35–M39).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
-  (§3.9). P1's editing benchmark ran (`m38_gate1`, 22 min): **failed**,
-  six of nine edits pass (local 0.001–0.062× a cold start, large
-  0.12–0.70×, exact). E1 (crate) 0.34× and E8 (curtain) 0.39× against
-  0.25×: their change spreads through bounce light, so nearly every page
-  in view is gathered again. E2 settled 0.69% in one start (bar 0.5%);
-  E8's worst frame 104.6 ms (Sponza renders at 50–65 ms alone).
-- **Next** (the user, 2026-12-05: gate as committed, then move on):
-  (1) P2, an error model with bounce light; (2) M38 gate 2's levers
-  (`m38-gate1.md`): propagate changes in light instead of re-gathering,
-  retry second bounces only where a hit changed, E2's order dependence, a
-  100 ms frame ceiling; (3) P3, the stress suite.
-- **Pitfalls:** one cold start's settling is noise (A/A up to 1.58×): take
-  medians of five or more. Debug counters in `mover_stats` must not reuse
-  indices another scene's path reads (sky stats in Sponza). rustfmt can
-  need two passes after deleting a block. Store whole `vec4`s into
-  storage. A GPU hang logs the user out: short isolated runs first.
-  `cargo fmt --all` and clippy (`-D warnings`) before pushing; `smoke`
-  after shader or binding changes.
+  (§3.9). P1 (M38 G1) failed: six of nine edits pass; E1 and E8 spread
+  through bounce light. P2's first half **passed** (M39 G1): each frame's
+  error against every bounce, by paths from 512 probes in two independent
+  halves (`CacheOptions::error_paths` 64, `error_block`); against Cycles
+  the bound held in 24 of 25 checks, the estimate 0.87–1.21×, +1.84 ms a
+  frame at most. Not probed: reflections beyond the lights' (textured
+  Sponza 0.45–0.69×), the shown surface itself (the field 0.87–0.92×).
+- **Next:** (1) M39 G2, the bound drives the work (M30's dial on the
+  every-bounce report: bake where probes find error, stop under ε);
+  (2) M38 G2's levers (`m38-gate1.md`: propagate light changes instead
+  of re-gathering, a 100 ms frame ceiling); (3) P3, the stress suite.
+- **Pitfalls:** probe pixels follow the frame counter, so identical runs
+  draw the same probes at the same check (a rehearsal's unlucky draw
+  repeats in the gate). A runtime branch into movers' code binds their
+  buffers (naga's static reach): give movers their own entry. Sponza's
+  added frame time swings ±1 ms between runs: profile passes, time over
+  rounds. `cargo fmt --all` (twice) and clippy before pushing; `smoke`
+  after shader or binding changes; a GPU hang logs the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.
