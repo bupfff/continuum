@@ -2285,15 +2285,15 @@ fn err_nee(v: ErrVertex, l: u32, state: ptr<function, u32>) -> ErrNee {
 
 // After a vertex's light: its throughput `t` times its colour, and the
 // next direction, or false where Russian roulette ends the path.
-fn err_next(v: ErrVertex, depth: u32, t: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>, state: ptr<function, u32>) -> bool {
+fn err_next(v: ErrVertex, t: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>, state: ptr<function, u32>) -> bool {
     *t *= v.albedo;
-    // From the first bounce (M39: from the third, a workgroup waited on its
-    // longest path; the room's paths ran 2.6 ms for 512 probes).
-    if (depth >= 1u) {
-        let keep = clamp(dot(v.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.05, 0.9);
-        if (err_rand(state) >= keep) { return false; }
-        *t /= keep;
-    }
+    // At every hit (M39: from the third, a workgroup waited on its longest
+    // path; the room's paths ran 2.6 ms for 512 probes; from the second, a
+    // path still always paid two hits). Kept with the albedo's luminance:
+    // the weight's square over its chance stays below one a bounce.
+    let keep = clamp(dot(v.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.05, 0.9);
+    if (err_rand(state) >= keep) { return false; }
+    *t /= keep;
     if (max(max((*t).x, (*t).y), (*t).z) <= 0.0) { return false; }
     *dir = err_cosine(v.hn, err_rand(state), err_rand(state));
     return true;
@@ -2320,7 +2320,7 @@ fn err_path(p0: vec3<f32>, d0: vec3<f32>, own: u32, state: ptr<function, u32>) -
                 l += t * v.albedo * n.e / 3.14159265;
             }
         }
-        if (!err_next(v, depth, &t, &dir, state)) { break; }
+        if (!err_next(v, &t, &dir, state)) { break; }
         p = v.hp;
         own_now = hit.mesh;
     }
@@ -2349,7 +2349,7 @@ fn err_path_movers(p0: vec3<f32>, d0: vec3<f32>, own: u32, state: ptr<function, 
                 l += t * v.albedo * n.e / 3.14159265;
             }
         }
-        if (!err_next(v, depth, &t, &dir, state)) { break; }
+        if (!err_next(v, &t, &dir, state)) { break; }
         p = v.hp;
         own_now = hit.mesh;
     }

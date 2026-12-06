@@ -20,9 +20,8 @@ reference).
   uniformly on it (irradiance per unit radiance: area × `err_sample_at`'s
   weight × spot falloff; none behind a one-sided rectangle) with a shadow
   ray; a ray that meets nothing sees `sky_seen` (every direction, as
-  Cycles' world); a back face ends the path; Russian roulette from the
-  first bounce on the hit's albedo luminance (kept 0.05–0.9), 64 bounces
-  at most. Movers have their own entry point.
+  Cycles' world); a back face ends the path; Russian roulette at every
+  hit on its albedo luminance (kept 0.05–0.9), 64 bounces at most. Movers have their own entry point.
 - **The estimate:** `vc_error_probes` takes the lights' terms with the
   exact shares (sky share zero with paths) and each half's irradiance in
   place of the shown sky and bounce light; it writes shown less each
@@ -108,6 +107,56 @@ Final layout, 64 paths:
   are not probed; the gate reports it and does not count it.
 - In the room the two halves' mean irradiance agree to 0.3% and the paths'
   mean bounce light is within 2% of the cache's; the error is local.
+
+## Rehearsal 1 (0c766fc; `M39_REHEARSE=1`, 6.9 min)
+
+Criterion 3 (one round of 30 frames): room +2.00 ms, field +0.58 ms,
+Sponza +3.90 ms: **fail** (the dev tool's two rounds had read +2.24 ms).
+
+| Scene | Check | Estimate | Bound | Actual | Est. / actual | Bound holds |
+|---|---|---|---|---|---|---|
+| room | stop | 6.21% | 6.46% | 6.09% | 1.02 | yes |
+| room | settled (47) | 5.90% | 6.15% | 6.09% | 0.97 | yes |
+| clay Sponza | stop | 34.74% | 35.82% | 36.28% | 0.96 | **no** |
+| clay Sponza | settled (69) | 35.96% | 37.16% | 36.27% | 0.99 | yes |
+| field | stop | 2.82% | 3.37% | 3.11% | 0.91 | yes |
+| field | settled (103) | 2.27% | 2.68% | 2.62% | 0.87 | yes |
+| Sponza (reported) | stop | 12.11% | 13.87% | 24.08% | 0.50 | no |
+| Sponza (reported) | settled (283) | 14.53% | 16.53% | 24.02% | 0.61 | no |
+| leak | before, settled (88) | 6.74% | 7.06% | 6.46% | 1.04 | yes |
+| leak | E1 +2 | 154.42% | 181.39% | 158.05% | 0.98 | yes |
+| leak | E1 settled (33) | 5.44% | 5.77% | 5.51% | 0.99 | yes |
+
+Criterion 1: 8 of 9 (the rehearsal's share of 23 of 25 is all 9):
+**fail**. Criterion 2: 9 of 9 within 0.75–1.33×: pass.
+
+- The clay Sponza miss: the same actual error at the stop and settled
+  (36.28%, 36.27%), estimates 1.2 points apart (each with a standard error
+  of 0.66): the stop's draw of probes fell 2.3 standard errors under the
+  actual. The clay material is the same on both sides (Lambertian 0.5, no
+  specular), so no unprobed term is known; the settled check is 0.99×.
+- The field's estimates run 0.87–0.91× of the actual; its reference has
+  1,024 samples (the others 8,192), whose noise adds to the actual error.
+  Not measured yet.
+
+### The pass's cost, broken down (profiled, Sponza / room, 64 paths)
+
+| Variant | Sponza | room |
+|---|---|---|
+| as rehearsed | 2.57 ms | 2.31 ms |
+| without the shading at the end | 2.42 | 2.22 |
+| without the lights' shares | 2.73 | 2.32 |
+| without paths | 0.57 | 0.49 |
+| paths of one hit | 1.58 | 0.82 |
+| paths without their shadow rays | 2.42 | 1.92 |
+| 256 / 1,024 probes | 1.68 / 4.34 | 1.47 / 4.02 |
+
+The incoherent path rays are the cost; the shares' rays (all toward one
+light from one point) and the shading are nearly free. Every path paid a
+second hit (roulette began there). **Roulette at every hit:** Sponza
+2.57 → 1.96 ms, room 2.31 → 2.15 ms; settled reports unchanged (room
+5.96% / 6.27% against 5.94%; clay Sponza 35.62% / 36.78% against 33.96%;
+field 2.77% / 3.25% against 2.59%; Sponza 15.68% / 18.44% against 24.04%).
 
 ## Closest prior art (a first look, not yet a full literature check)
 
