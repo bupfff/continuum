@@ -588,9 +588,9 @@ pub struct CacheOptions {
     pub error_probes: u32,
     /// The probes' references by paths (M39; 0, the default: off; 64 is
     /// the value measured): paths a probe sample (rounded up to a multiple
-    /// of 64) bring its sky, bounce light and emission with every bounce
+    /// of 32) bring its sky, bounce light and emission with every bounce
     /// (Lambertian hits at their base colour, a point on each light at
-    /// each hit, Russian roulette from the third bounce), in two
+    /// each hit, Russian roulette from the first bounce), in two
     /// independent halves whose differences from the shown colour multiply
     /// to an unbiased squared difference. The report then estimates the
     /// image's relative RMSE from the scene's lighting with every bounce
@@ -2963,8 +2963,9 @@ impl VirtualCache {
                         && self.options.sky_lag
                         && bounce_flag("exact_sky", true)) as u32)
                         << 19
-                    // The probes' paths a lane and blocks (M39).
-                    | self.options.error_paths.div_ceil(64).min(127) << 1
+                    // The probes' paths a lane (32 lanes a sample) and
+                    // blocks (M39).
+                    | self.options.error_paths.div_ceil(32).min(127) << 1
                     | (self.options.error_block.clamp(1, 8) - 1) << 20
                     // Deferred pages re-baked a frame, times this while
                     // the error-first dial pushes (M30).

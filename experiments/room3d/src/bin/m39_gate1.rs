@@ -221,12 +221,15 @@ fn depth_of(name: &str) -> Depth {
     if name == "field" { FIELD_DEPTH } else { DEPTH }
 }
 
-/// The leak session's states: before, then after each of the edits checked.
+/// The leak session's states: before, then after each of the edits checked
+/// (for the references: their movers placed by the edits, so none listed,
+/// which `posed` would pose as the showcase's).
 fn leak_states(session: &Session) -> Vec<Case> {
     let names = ["leak_before", "leak_e1", "leak_e2", "leak_e3"];
     let edits = if rehearse() { 1 } else { 3 };
     let mut states = vec![session.case.clone()];
     states[0].name = names[0];
+    states[0].movers.clear();
     for (k, step) in session.steps.iter().take(edits).enumerate() {
         let mut next = states[k].clone();
         step.edit.apply(&mut next);

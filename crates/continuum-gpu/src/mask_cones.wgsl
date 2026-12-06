@@ -7436,6 +7436,12 @@ fn vc_error_probes(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
     lane = li;
     let k = gid.x;
     if (k >= vc.extra.z) { return; }
+    err_probe_finish(k);
+}
+
+// Probe `k`'s shading as shown and with its exact terms, into its words
+// (`vc_error_probes`, or with paths the end of `hw_vc_error_paths`, M39).
+fn err_probe_finish(k: u32) {
     let gp = err_probe_pixel(k);
     let pixel = gp.y * u32(camera.params.x) + gp.x;
     let dir = camera_dir(gp);

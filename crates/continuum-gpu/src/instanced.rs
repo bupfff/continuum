@@ -54,6 +54,8 @@ enum CameraDispatch {
     Listed,
     /// One workgroup, or one invocation, per probe pixel (M4 gate 13).
     ProbeGroups,
+    /// One workgroup per two probe pixels (M39's paths).
+    ProbePairs,
     Probes,
     /// One invocation per 8×8 tile (M13 gate 5's roots pass).
     Tiles,
@@ -1970,27 +1972,30 @@ impl InstancedRenderer {
             && !pixel_cones
             && let Some(hw) = hw.as_ref()
         {
-            passes.push(if hw.movers.is_some() {
-                kernel.pass("hw_vc_error_shares_movers")
-            } else {
-                kernel.pass("hw_vc_error_shares")
-            });
-            // References by paths (M39): every bounce, the sky with them.
+            // References by paths (M39): every bounce, the sky with them,
+            // the shares and the shading in the same pass.
             if cache.as_ref().is_some_and(|o| o.error_paths > 0) {
                 passes.push(if hw.movers.is_some() {
                     kernel.pass("hw_vc_error_paths_movers")
                 } else {
                     kernel.pass("hw_vc_error_paths")
                 });
-            } else if cache.as_ref().is_some_and(|o| o.indirect) {
-                // Bounce light at the probes' points (M30).
+            } else {
                 passes.push(if hw.movers.is_some() {
-                    kernel.pass("hw_vc_error_bounce_movers")
+                    kernel.pass("hw_vc_error_shares_movers")
                 } else {
-                    kernel.pass("hw_vc_error_bounce")
+                    kernel.pass("hw_vc_error_shares")
                 });
+                // Bounce light at the probes' points (M30).
+                if cache.as_ref().is_some_and(|o| o.indirect) {
+                    passes.push(if hw.movers.is_some() {
+                        kernel.pass("hw_vc_error_bounce_movers")
+                    } else {
+                        kernel.pass("hw_vc_error_bounce")
+                    });
+                }
+                passes.push(kernel.pass("vc_error_probes"));
             }
-            passes.push(kernel.pass("vc_error_probes"));
         }
         let m13_lit = cache.is_some() && pixel_cones && kernel.profile_stage.get() == 20;
         let mut camera_dispatch: Vec<CameraDispatch> = if m13_lit {
@@ -2026,9 +2031,8 @@ impl InstancedRenderer {
                     "hw_vc_error_shares"
                     | "hw_vc_error_shares_movers"
                     | "hw_vc_error_bounce"
-                    | "hw_vc_error_bounce_movers"
-                    | "hw_vc_error_paths"
-                    | "hw_vc_error_paths_movers" => CameraDispatch::ProbeGroups,
+                    | "hw_vc_error_bounce_movers" => CameraDispatch::ProbeGroups,
+                    "hw_vc_error_paths" | "hw_vc_error_paths_movers" => CameraDispatch::ProbePairs,
                     "vc_error_probes" => CameraDispatch::Probes,
                     "vc_args_edges" => CameraDispatch::One,
                     "vc_shade_edges" | "hw_vc_shade_edges" => CameraDispatch::Listed,
@@ -3045,6 +3049,9 @@ impl InstancedRenderer {
             // for the shading.
             (CameraDispatch::ProbeGroups, Some(cache)) => {
                 pass.dispatch_workgroups(cache.state.probes_now(), 1, 1)
+            }
+            (CameraDispatch::ProbePairs, Some(cache)) => {
+                pass.dispatch_workgroups(cache.state.probes_now().div_ceil(2), 1, 1)
             }
             (CameraDispatch::Probes, Some(cache)) => {
                 pass.dispatch_workgroups(cache.state.probes_now().div_ceil(64), 1, 1)

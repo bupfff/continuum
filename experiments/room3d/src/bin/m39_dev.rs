@@ -32,6 +32,80 @@ fn main() -> std::io::Result<()> {
     let probes = num("M39_PROBES", 512);
     let frames = num("M39_FRAMES", 600) as usize;
     let builds = cases(&assets);
+    // `M39_PROFILE=1`: the probes' passes' GPU times at 1280×720 under the
+    // defaults, settled (medians of 20 profiled frames).
+    if std::env::var_os("M39_PROFILE").is_some() {
+        for name in only.split(',') {
+            let case = (builds.iter().find(|(m, _)| *m == name).expect("a scene").1)();
+            let mut r = case.renderer(
+                (W, H),
+                CacheOptions {
+                    error_probes: probes,
+                    error_paths: paths,
+                    ..Default::default()
+                },
+            );
+            let view = target(&r, (W, H));
+            let camera = case.camera_at(0.0);
+            settle(&mut r, camera, &view, 60.0, |_, _, _| {});
+            let mut times: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+            for _ in 0..20 {
+                let p = r.render_profiled(camera, &view);
+                r.wait();
+                for (n, d) in p.camera_passes {
+                    times.entry(n).or_default().push(d.as_secs_f64() * 1e3);
+                }
+            }
+            let line: Vec<String> = times
+                .iter()
+                .filter(|(n, _)| n.contains("error"))
+                .map(|(n, v)| format!("{n} {:.2} ms", median_p(v, 0.5).0))
+                .collect();
+            println!("{name}: {}", line.join(", "));
+        }
+        return Ok(());
+    }
+    // `M39_COST=1`: the probes' cost at 1280×720 under the defaults (as the
+    // gate's criterion 3, two interleaved rounds of 60 frames).
+    if std::env::var_os("M39_COST").is_some() {
+        println!("| Scene | Without | With | Added |\n|---|---|---|---|");
+        for name in only.split(',') {
+            let case = (builds.iter().find(|(m, _)| *m == name).expect("a scene").1)();
+            let with = CacheOptions {
+                error_probes: probes,
+                error_paths: paths,
+                ..Default::default()
+            };
+            let mut sides: Vec<_> = [CacheOptions::default(), with]
+                .into_iter()
+                .map(|o| {
+                    let r = case.renderer((W, H), o);
+                    let view = target(&r, (W, H));
+                    (r, view)
+                })
+                .collect();
+            let camera = case.camera_at(0.0);
+            for (r, view) in &mut sides {
+                settle(r, camera, view, 60.0, |_, _, _| {});
+            }
+            let mut medians = [Vec::new(), Vec::new()];
+            for _ in 0..2 {
+                for (k, (r, view)) in sides.iter_mut().enumerate() {
+                    let mut times = Vec::new();
+                    for _ in 0..60 {
+                        let t = Instant::now();
+                        r.render(camera, view);
+                        r.wait();
+                        times.push(t.elapsed().as_secs_f64() * 1e3);
+                    }
+                    medians[k].push(median_p(&times, 0.5).0);
+                }
+            }
+            let (a, b) = (median_p(&medians[0], 0.5).0, median_p(&medians[1], 0.5).0);
+            println!("| {name} | {a:.2} ms | {b:.2} ms | {:+.2} ms |", b - a);
+        }
+        return Ok(());
+    }
     println!(
         "| Scene | Settled (frame) | Estimate | Bound | Actual | Surface samples | Frame ms |"
     );

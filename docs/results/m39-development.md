@@ -7,19 +7,22 @@ reference).
 ## What was built
 
 - **`CacheOptions::error_paths`** (off by default; 64 measured): each probe
-  sample's sky, bounce light and emission by paths from its point
-  (`hw_vc_error_paths`, a workgroup a sample, 64 lanes: lanes 0–31 half A,
-  32–63 half B, `ceil(paths / 64)` paths a lane). First directions
-  cosine-distributed about the mapped normal, stratified over each half
-  (an 8 × 4·n grid); directions below the surface's own plane bring
-  nothing. A hit is Lambertian at `bounce_albedo` (texture at a footprint
-  of a thousandth of its distance), adds its emission, and takes from each
-  light one point drawn uniformly on it (irradiance per unit radiance:
-  area × `err_sample_at`'s weight × spot falloff; none behind a one-sided
-  rectangle) with a shadow ray; a ray that meets nothing sees `sky_seen`
-  (every direction, as Cycles' world); a back face ends the path; Russian
-  roulette from the third bounce on the hit's largest albedo channel (at
-  most 0.95), 64 bounces at most. Movers have their own entry point.
+  sample's sky, bounce light and emission by paths from its point, in one
+  pass with its lights' shares (`hw_vc_error_paths`): two samples a
+  workgroup, 32 lanes each (lanes 0–15 half A, 16–31 half B,
+  `ceil(paths / 32)` paths a lane; each lane also two of a light's 64
+  shadow points), then the sample's lane 0 shades it as `vc_error_probes`
+  would. First directions cosine-distributed about the mapped normal,
+  stratified over each half (an 8 × 2·n grid); directions below the
+  surface's own plane bring nothing. A hit is Lambertian at
+  `bounce_albedo` (texture at a footprint of a thousandth of its
+  distance), adds its emission, and takes from each light one point drawn
+  uniformly on it (irradiance per unit radiance: area × `err_sample_at`'s
+  weight × spot falloff; none behind a one-sided rectangle) with a shadow
+  ray; a ray that meets nothing sees `sky_seen` (every direction, as
+  Cycles' world); a back face ends the path; Russian roulette from the
+  first bounce on the hit's albedo luminance (kept 0.05–0.9), 64 bounces
+  at most. Movers have their own entry point.
 - **The estimate:** `vc_error_probes` takes the lights' terms with the
   exact shares (sky share zero with paths) and each half's irradiance in
   place of the shown sky and bounce light; it writes shown less each
@@ -53,12 +56,31 @@ reference).
 - `scorecard::reference_with` (a camera and a `Depth` of bounces and
   samples in place of the case's own); `reference` calls it unchanged.
 
+## The probes' cost (criterion 3's measure, `M39_COST=1`)
+
+1280×720 under the defaults, 512 probes (block 1), settled; medians of two
+interleaved rounds of 60 frames (the gate takes five). Laptop warm.
+
+| Layout | Paths | room | Sponza | field |
+|---|---|---|---|---|
+| three passes (shares, paths 64 lanes a sample, shading) | 64 | +3.01 ms | +3.55 ms | — |
+| one pass, 64 lanes a sample, roulette from the 1st bounce | 64 | +2.41 ms | +2.71 / +3.48 ms | +0.85 ms |
+| one pass, 32 lanes a sample (two a workgroup) | 32 | +1.18 ms | +1.37 ms | +0.43 ms |
+| one pass, 32 lanes a sample (two a workgroup) | 64 | +2.03 ms | +2.24 ms | +0.78 ms |
+
+The cost follows the rays (profiled: 128 probes 1.27 / 1.13 ms, 256
+1.98 / 1.74, 512 3.81 / 3.00 ms in Sponza / the room, the earlier
+layout). Two samples a workgroup halved the idle lanes of a sample's
+longer paths. The gate keeps its committed 64 paths.
+
 ## Settled views against the scorecard's references (`m39_dev`)
 
 2560×1440 averaged 4×4 to 640×360, the scorecard's quality budget (120,000
 texels a frame), 512 probe blocks of 16 samples, 64 paths a sample;
 against each scene's cached Cycles reference (its own bounces: the room
-12, Sponza 4, not the gate's 64); one run each, after the fixes.
+12, Sponza 4, not the gate's 64); one run each, after the fixes, with
+the 64-lane layout and roulette from the third bounce. The final layout
+(32 lanes a sample, roulette from the first) below it.
 
 | Scene | Settled (frame) | Estimate | Bound | Actual (unclamped) | Frame |
 |---|---|---|---|---|---|
@@ -66,6 +88,17 @@ against each scene's cached Cycles reference (its own bounces: the room
 | clay Sponza | 139 | 35.45% | 36.53% | 33.96% | 102.3 ms |
 | field | 237 | 2.76% | 3.23% | 2.59% | 35.9 ms |
 | Sponza (textured) | 186 | 15.02% | 17.89% | 24.04% | 117.7 ms |
+
+Final layout, 64 paths:
+
+| Scene | Settled (frame) | Estimate | Bound | Actual (unclamped) | Frame |
+|---|---|---|---|---|---|
+| room | 95 | 5.94% | 6.22% | 5.94% | 46.0 ms |
+| clay Sponza | 139 | 35.61% | 36.69% | 33.96% | 99.5 ms |
+| field | 237 | 2.78% | 3.27% | 2.59% | 29.0 ms |
+| Sponza (textured) | 186 | 14.03% | 16.82% | 24.04% | 119.3 ms |
+
+(32 paths, the room: 5.77% estimate, 6.09% bound.)
 
 - The paths confirm what the scorecard found against Cycles: clay Sponza
   settles about a third dark, and now the renderer says so itself, per
@@ -75,3 +108,19 @@ against each scene's cached Cycles reference (its own bounces: the room
   are not probed; the gate reports it and does not count it.
 - In the room the two halves' mean irradiance agree to 0.3% and the paths'
   mean bounce light is within 2% of the cache's; the error is local.
+
+## Closest prior art (a first look, not yet a full literature check)
+
+- **Sparse unbiased paths against a radiance cache:** Neural Two-Level
+  Monte Carlo real-time rendering (arXiv 2412.04634, 2024) estimates a
+  neural cache's error with the difference between the cache's prediction
+  and unbiased path tracing, to remove its bias; neural radiance caching
+  (Müller et al. 2021) trains on sparse unbiased training paths. Here the
+  difference is not used to correct the image (no blending of anything
+  into it): it is reported, with a bound, for the frame as shown.
+- **Two independent halves for an error estimate:** Rousselle, Knaus and
+  Zwicker, *Adaptive rendering with non-local means filtering* (2012) split
+  samples into two buffers whose difference estimates a filter's error;
+  the product of the two halves' differences from a fixed image, unbiased
+  for its squared error, is the same idea applied to a deterministic
+  image. Not yet checked for an earlier use in this exact form.

@@ -5,7 +5,8 @@
 //! (`Renderer`'s); `cells` (world-space bounce cells with their walls);
 //! `opt-ins` (every opt-in at once: capped cones to rays, deforming
 //! shadows by rays, bounce hits by rays, direct light by rays, far rays,
-//! the error-first dial, fog). A run fails on a panic (wgpu's validation
+//! the error-first dial, fog); `probes` (the error report with paths, M39:
+//! 512 probe blocks of 2×2, 64 paths a sample). A run fails on a panic (wgpu's validation
 //! errors panic, so a pipeline or bind group out of step fails here), a
 //! non-finite pixel or a black image; a frame over 5 s stops the whole run.
 //! Run it after every change to shaders or bindings (a pipeline over
@@ -25,7 +26,7 @@ use continuum::glam::Vec3;
 use continuum_gpu::{CacheOptions, Fog};
 use room3d::scorecard::*;
 
-const SETS: [&str; 3] = ["defaults", "cells", "opt-ins"];
+const SETS: [&str; 4] = ["defaults", "cells", "opt-ins", "probes"];
 
 struct Row {
     setup_s: f64,
@@ -52,6 +53,11 @@ fn options(set: &str) -> CacheOptions {
             o.far_rays = true;
             o.error_target = 0.02;
             o.fog = Some(Fog::default());
+        }
+        "probes" => {
+            o.error_probes = 512;
+            o.error_paths = 64;
+            o.error_block = 2;
         }
         _ => panic!("unknown set {set}"),
     }

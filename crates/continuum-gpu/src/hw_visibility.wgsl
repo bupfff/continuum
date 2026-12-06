@@ -2029,7 +2029,8 @@ fn hw_vc_error_shares(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invoc
                 if (hw_segment_open(e.p, q.w, q.t * (1.0 - 1e-4))) { err_red[17u * li + 2u * l] = q.g; }
             }
         }
-        if (vc.sky.y == 1u) {
+        // With paths (M39) the sky comes with them: no share.
+        if (vc.sky.y == 1u && err_paths() == 0u) {
             var sky = 0.0;
             for (var q = 0u; q < 3u; q++) {
                 let b = li + 64u * q;
@@ -2183,7 +2184,8 @@ fn hw_vc_error_shares_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(loca
                 if (hw_segment_open(e.p, q.w, t) && hw_movers_open(e.p, q.w, t)) { err_red[17u * li + 2u * l] = q.g; }
             }
         }
-        if (vc.sky.y == 1u) {
+        // With paths (M39) the sky comes with them: no share.
+        if (vc.sky.y == 1u && err_paths() == 0u) {
             var sky = 0.0;
             for (var q = 0u; q < 3u; q++) {
                 let b = li + 64u * q;
@@ -2205,7 +2207,7 @@ fn hw_vc_error_shares_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(loca
 // the light's area times `err_sample_at`'s weight, times a spot's falloff);
 // a ray that meets nothing sees the sky (`sky_seen`, every direction, as
 // Cycles' world); a back face ends the path (as the bake's samples).
-// Russian roulette from the third bounce. Lanes 0–31 make half A, 32–63
+// Russian roulette from the first bounce. Lanes 0–31 make half A, 32–63
 // half B, each `err_paths()` paths, into words 20–22 and 23–25 (irradiance,
 // RGB).
 
@@ -2285,8 +2287,10 @@ fn err_nee(v: ErrVertex, l: u32, state: ptr<function, u32>) -> ErrNee {
 // next direction, or false where Russian roulette ends the path.
 fn err_next(v: ErrVertex, depth: u32, t: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>, state: ptr<function, u32>) -> bool {
     *t *= v.albedo;
-    if (depth >= 3u) {
-        let keep = min(max(max(v.albedo.x, v.albedo.y), v.albedo.z), 0.95);
+    // From the first bounce (M39: from the third, a workgroup waited on its
+    // longest path; the room's paths ran 2.6 ms for 512 probes).
+    if (depth >= 1u) {
+        let keep = clamp(dot(v.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.05, 0.9);
         if (err_rand(state) >= keep) { return false; }
         *t /= keep;
     }
@@ -2374,71 +2378,138 @@ fn err_probe_face(k: u32) -> vec3<f32> {
     return recorded_hit(pixel, dir).normal;
 }
 
-// Lane `li`'s first direction of its path `i`: stratified over its half's
-// paths (a jittered 8 × 4·paths grid in the cosine map).
-fn err_first(n: vec3<f32>, li: u32, i: u32, state: ptr<function, u32>) -> vec3<f32> {
+// A probe sample's 32 lanes (M39): two samples a workgroup. Lane `j`
+// (0–31) of its sample's lanes; 0–15 make half A, 16–31 half B, each
+// `err_paths()` paths.
+
+// Lane `j`'s first direction of its path `i`: stratified over its half's
+// paths (a jittered 8 × 2·paths grid in the cosine map).
+fn err_first(n: vec3<f32>, j: u32, i: u32, state: ptr<function, u32>) -> vec3<f32> {
     let paths = err_paths();
-    let s = (li & 31u) + 32u * i;
-    let rows = 4u * paths;
+    let s = (j & 15u) + 16u * i;
+    let rows = 2u * paths;
     let u1 = (f32(s / 8u) + err_rand(state)) / f32(rows);
     let u2 = (f32(s % 8u) + err_rand(state)) / 8.0;
     return err_cosine(n, u1, u2);
 }
 
-// Lane sums into probe `k`'s halves: lanes 0–31 into words 20–22, 32–63
-// into 23–25 (each the mean over its half's paths of π times a path's
-// radiance: irradiance).
-fn err_paths_reduce(k: u32, li: u32, total: vec3<f32>) {
+// The workgroup's lane sums into its two samples' words: each sample's
+// lights' shares (its 32 lanes' visible and whole weights) into 0–7, and
+// its halves' irradiance (the mean over each half's paths of π times a
+// path's radiance) into 20–22 and 23–25.
+fn err_paths_reduce(k0: u32, li: u32, total: vec3<f32>) {
     err_bounce_wg[li] = total;
     workgroupBarrier();
-    if (li < 2u && k < vc.extra.z) {
+    let sub = li / 32u;
+    let j = li % 32u;
+    let k = k0 + sub;
+    if (j < 2u && k < vc.extra.z) {
         var s = vec3<f32>(0.0);
-        for (var j = 0u; j < 32u; j++) { s += err_bounce_wg[32u * li + j]; }
-        s *= 3.14159265 / f32(32u * max(err_paths(), 1u));
-        err_probes[32u * k + 20u + 3u * li] = s.x;
-        err_probes[32u * k + 21u + 3u * li] = s.y;
-        err_probes[32u * k + 22u + 3u * li] = s.z;
+        for (var q = 0u; q < 16u; q++) { s += err_bounce_wg[32u * sub + 16u * j + q]; }
+        s *= 3.14159265 / f32(16u * max(err_paths(), 1u));
+        err_probes[32u * k + 20u + 3u * j] = s.x;
+        err_probes[32u * k + 21u + 3u * j] = s.y;
+        err_probes[32u * k + 22u + 3u * j] = s.z;
+    }
+    if (j == 2u && k < vc.extra.z) {
+        for (var l = 0u; l < 8u; l++) {
+            var seen = 0.0;
+            var whole = 0.0;
+            for (var q = 0u; q < 32u; q++) {
+                seen += err_red[17u * (32u * sub + q) + 2u * l];
+                whole += err_red[17u * (32u * sub + q) + 2u * l + 1u];
+            }
+            err_probes[32u * k + l] = select(1.0, seen / max(whole, 1e-30), whole > 0.0);
+        }
+        err_probes[32u * k + 8u] = 0.0;
     }
 }
 
-// One workgroup per probe sample (M39): its two halves' paths.
+// Lane `j`'s two of the 64 points on light `l` (`err_sample`'s grid): the
+// weight of each, and whether its ray is open (`err_paths_open`), into its
+// `err_red`.
+fn err_paths_shares(e: ErrProbe, n: vec3<f32>, li: u32, j: u32) {
+    for (var l = 0u; l < min(arrayLength(&lights), 8u); l++) {
+        for (var h = 0u; h < 2u; h++) {
+            let q = err_sample(e.p, n, l, j + 32u * h);
+            if (q.g > 0.0) {
+                err_red[17u * li + 2u * l + 1u] += q.g;
+                if (hw_segment_open(e.p, q.w, q.t * (1.0 - 1e-4))) { err_red[17u * li + 2u * l] += q.g; }
+            }
+        }
+    }
+}
+
+// `err_paths_shares` with movers: their rays see them too.
+fn err_paths_shares_movers(e: ErrProbe, n: vec3<f32>, li: u32, j: u32) {
+    for (var l = 0u; l < min(arrayLength(&lights), 8u); l++) {
+        for (var h = 0u; h < 2u; h++) {
+            let q = err_sample(e.p, n, l, j + 32u * h);
+            if (q.g > 0.0) {
+                err_red[17u * li + 2u * l + 1u] += q.g;
+                let t = q.t * (1.0 - 1e-4);
+                if (hw_segment_open(e.p, q.w, t) && hw_movers_open(e.p, q.w, t)) { err_red[17u * li + 2u * l] += q.g; }
+            }
+        }
+    }
+}
+
+// Two probe samples a workgroup, 32 lanes each (M39), the whole probe in
+// one pass: its lights' shares (as `hw_vc_error_shares`, two of the 64
+// points a lane, no sky share: the paths bring the sky), its two halves'
+// paths (16 lanes a half), then its lane 0 shades it (`err_probe_finish`,
+// as `vc_error_probes`). One pass, not three: the shares' rays were
+// latency-bound in a pass of their own (1.0 ms profiled for 512 probes);
+// two samples a workgroup, not one, so the default 32 paths a sample keep
+// every lane busy. The movers' variant is its own function so the plain
+// entry binds none of their buffers.
 @compute @workgroup_size(64)
 fn hw_vc_error_paths(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     lane = li;
-    let k = wg.x;
+    let j = li % 32u;
+    let k = 2u * wg.x + li / 32u;
     let e = err_probe(k);
     var total = vec3<f32>(0.0);
+    for (var i = 0u; i < 17u; i++) { err_red[17u * li + i] = 0.0; }
     if (e.surf) {
         let n = err_probe_normal(k);
+        err_paths_shares(e, n, li, j);
         let face = err_probe_face(k);
-        var state = vc_hash(vec3<u32>(k, li, vc.counts.y * 0x9E3779B1u)) | 1u;
+        var state = vc_hash(vec3<u32>(k, j, vc.counts.y * 0x9E3779B1u)) | 1u;
         for (var i = 0u; i < err_paths(); i++) {
             // Below the surface itself (the map's normal leaning past it):
             // nothing comes.
-            let d = err_first(n, li, i, &state);
+            let d = err_first(n, j, i, &state);
             if (dot(d, face) > 0.0) { total += err_path(e.p, d, e.mesh, &state); }
         }
     }
-    err_paths_reduce(k, li, total);
+    err_paths_reduce(2u * wg.x, li, total);
+    storageBarrier();
+    if (j == 0u && k < vc.extra.z) { err_probe_finish(k); }
 }
 
-// `hw_vc_error_paths` with movers.
+// `hw_vc_error_paths` with movers: every ray sees them too.
 @compute @workgroup_size(64)
 fn hw_vc_error_paths_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     lane = li;
-    let k = wg.x;
+    let j = li % 32u;
+    let k = 2u * wg.x + li / 32u;
     let e = err_probe(k);
     var total = vec3<f32>(0.0);
+    for (var i = 0u; i < 17u; i++) { err_red[17u * li + i] = 0.0; }
     if (e.surf) {
         let n = err_probe_normal(k);
+        err_paths_shares_movers(e, n, li, j);
         let face = err_probe_face(k);
-        var state = vc_hash(vec3<u32>(k, li, vc.counts.y * 0x9E3779B1u)) | 1u;
+        var state = vc_hash(vec3<u32>(k, j, vc.counts.y * 0x9E3779B1u)) | 1u;
         for (var i = 0u; i < err_paths(); i++) {
-            let d = err_first(n, li, i, &state);
+            let d = err_first(n, j, i, &state);
             if (dot(d, face) > 0.0) { total += err_path_movers(e.p, d, e.mesh, &state); }
         }
     }
-    err_paths_reduce(k, li, total);
+    err_paths_reduce(2u * wg.x, li, total);
+    storageBarrier();
+    if (j == 0u && k < vc.extra.z) { err_probe_finish(k); }
 }
 
 // --- World-space bounce cells: gathering (M35, DESIGN §3.4b). ---
