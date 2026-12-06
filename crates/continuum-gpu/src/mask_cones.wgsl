@@ -7393,23 +7393,37 @@ var<private> err_probe_sky: f32 = 0.0;
 
 // Per probe, 32 words: each light's exact share (0–7) and the sky's (8),
 // from `hw_vc_error_shares`; bounce light's irradiance at its point (16–18,
-// from `hw_vc_error_bounce`, M30); then from `vc_error_probes` the slot of the
-// page shown (9; −1: none), flags (10: 1 a page found, 2 its sky a guess,
-// 4 at the wanted mip, 8 marked stale or deferred, 16 without its bounce
-// samples; M30), the squared
-// difference between shown and
-// exact summed over channels (12), the exact value summed over channels
-// (13), 1 on a surface (14).
+// from `hw_vc_error_bounce`, M30); with paths (M39) the halves' sky, bounce
+// and emission irradiance (20–22 and 23–25, from `hw_vc_error_paths`); then
+// from `vc_error_probes` the slot of the page shown (9; −1: none), flags
+// (10: 1 a page found, 2 its sky a guess, 4 at the wanted mip, 8 marked
+// stale or deferred, 16 without its bounce samples; M30), the squared
+// difference between shown and exact summed over channels (12; with paths
+// the product of the halves' differences), the exact value summed over
+// channels (13; with paths the halves' mean), 1 on a surface (14), and
+// shown less each half's exact colour (26–28, 29–31; without paths the
+// same twice).
 @group(0) @binding(84) var<storage, read_write> err_probes: array<f32>;
 
-// Probe `k`'s pixel: an R2 pattern, moved each frame.
+// Paths a lane of a probe's references (M39, `vc.extra.x` bits 1–7; 0:
+// off; `hw_vc_error_paths`).
+fn err_paths() -> u32 {
+    return (vc.extra.x >> 1u) & 0x7fu;
+}
+
+// Probe `k`'s pixel: an R2 pattern, moved each frame. With blocks (M39,
+// `vc.extra.x` bits 20–22 the side less one), probe `k / b²` picks a block
+// of b×b pixels and `k % b²` the pixel in it, row by row.
 fn err_probe_pixel(k: u32) -> vec3<u32> {
-    let w = u32(camera.params.x);
-    let h = u32(camera.params.y);
+    let b = ((vc.extra.x >> 20u) & 7u) + 1u;
+    let w = max(u32(camera.params.x) / b, 1u);
+    let h = max(u32(camera.params.y) / b, 1u);
+    let n = k / (b * b);
+    let j = k % (b * b);
     let f = f32(vc.counts.y);
-    let q = fract(vec2<f32>(0.5) + vec2<f32>(0.7548776662, 0.5698402910) * f32(k)
+    let q = fract(vec2<f32>(0.5) + vec2<f32>(0.7548776662, 0.5698402910) * f32(n)
         + vec2<f32>(fract(f * 0.6180339887), fract(f * 0.4142135624)));
-    return vec3<u32>(min(u32(q.x * f32(w)), w - 1u), min(u32(q.y * f32(h)), h - 1u), 0u);
+    return vec3<u32>(min(u32(q.x * f32(w)), w - 1u) * b + j % b, min(u32(q.y * f32(h)), h - 1u) * b + j / b, 0u);
 }
 
 // One invocation per probe pixel, after shading (M4 gate 13): the color
@@ -7429,6 +7443,8 @@ fn vc_error_probes(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
     let surf = hit.mesh != NONE && vis[pixel].w == 0u;
     let shown = colors[pixel].xyz;
     var exact = shown;
+    var exact_a = shown;
+    var exact_b = shown;
     var slot = -1.0;
     var flags = 0u;
     if (surf) {
@@ -7450,6 +7466,9 @@ fn vc_error_probes(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
         let normal = mapped_normal(hit.mesh, hit.tri, surface, shading_normal(hit.mesh, hit.tri, surface, -dir), hit.distance, dir);
         let base = surface_albedo(hit.mesh, hit.tri, surface, hit.distance, dir, hit.normal);
         let mat = material_at(hit.mesh, hit.tri, surface, hit.normal, hit.distance, dir);
+        let paths = err_paths() > 0u;
+        // With paths (M39) the sky comes with them, not from the shares.
+        if (paths) { err_probe_sky = 0.0; }
         let a = vc_light_terms(false, f, point, normal, base, mat, dir);
         let b = vc_light_terms(true, f, point, normal, base, mat, dir);
         // Bounce light (M30): the page's as shown, against the gather at
@@ -7466,14 +7485,41 @@ fn vc_error_probes(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
             let ab = env_brdf(max(dot(normal, -dir), 1e-4), mat.y);
             diffuse = base * (1.0 - mat.x) * (1.0 - (0.04 * ab.x + ab.y) * dielectric_fix(max(dot(normal, -dir), 1e-4), mat.y));
         }
-        exact = shown - (diffuse * (a[0] + bounce_shown - b[0] - bounce_exact) / 3.14159265 + (a[1] - b[1]));
+        if (paths) {
+            // The sky, bounce light and emission of every bounce, by each
+            // half's paths, against the shown sky and bounce light.
+            let ea = vec3<f32>(err_probes[32u * k + 20u], err_probes[32u * k + 21u], err_probes[32u * k + 22u]);
+            let eb = vec3<f32>(err_probes[32u * k + 23u], err_probes[32u * k + 24u], err_probes[32u * k + 25u]);
+            let rest = a[0] + bounce_shown - b[0];
+            // Diagnostics (`CONTINUUM_TRACE_PATHS=2`): the parts of shown
+            // less exact (A), summed over channels: the lights' specular,
+            // their diffuse, sky and bounce light against half A's.
+            let ps = a[1] - b[1];
+            let pd = diffuse * (a[0] - b[0]) / 3.14159265;
+            let pb = diffuse * (bounce_shown - ea) / 3.14159265;
+            err_probes[32u * k + 11u] = ps.x + ps.y + ps.z;
+            err_probes[32u * k + 15u] = pd.x + pd.y + pd.z;
+            err_probes[32u * k + 19u] = pb.x + pb.y + pb.z;
+            exact_a = shown - (diffuse * (rest - ea) / 3.14159265 + (a[1] - b[1]));
+            exact_b = shown - (diffuse * (rest - eb) / 3.14159265 + (a[1] - b[1]));
+            exact = 0.5 * (exact_a + exact_b);
+        } else {
+            exact = shown - (diffuse * (a[0] + bounce_shown - b[0] - bounce_exact) / 3.14159265 + (a[1] - b[1]));
+            exact_a = exact;
+            exact_b = exact;
+        }
     }
-    let d = shown - exact;
+    let da = shown - exact_a;
+    let db = shown - exact_b;
     err_probes[32u * k + 9u] = slot;
     err_probes[32u * k + 10u] = f32(flags);
-    err_probes[32u * k + 12u] = dot(d, d);
+    err_probes[32u * k + 12u] = dot(da, db);
     err_probes[32u * k + 13u] = exact.x + exact.y + exact.z;
     err_probes[32u * k + 14u] = select(0.0, 1.0, surf);
+    for (var c = 0u; c < 3u; c++) {
+        err_probes[32u * k + 26u + c] = da[c];
+        err_probes[32u * k + 29u + c] = db[c];
+    }
 }
 
 // The color of surface `hit` seen along camera ray `dir`, lit from the

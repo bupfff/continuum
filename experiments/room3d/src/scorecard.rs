@@ -1368,7 +1368,28 @@ pub fn posed(case: &Case) -> InstancedScene {
 
 /// The Cycles reference at 640×360, cached.
 pub fn reference(case: &Case, out: &Path) -> std::io::Result<Vec<[f32; 3]>> {
-    let camera = case.camera_at(1.0);
+    reference_with(case, case.camera_at(1.0), out, None)
+}
+
+/// Bounces and samples for a reference in place of the case's own (M39).
+#[derive(Clone, Copy, Debug)]
+pub struct Depth {
+    pub bounces: u32,
+    pub samples: u32,
+}
+
+/// The Cycles reference at 640×360 from `camera`, cached (instanced ones by
+/// the case's name under `out`; with `depth`, in a folder named for it).
+pub fn reference_with(
+    case: &Case,
+    camera: Camera,
+    out: &Path,
+    depth: Option<Depth>,
+) -> std::io::Result<Vec<[f32; 3]>> {
+    let folder = |name: &str| match depth {
+        Some(d) => out.join(format!("cycles_{name}_{}b_{}s", d.bounces, d.samples)),
+        None => out.join(format!("cycles_{name}")),
+    };
     match &case.reference {
         Reference::Instanced { samples, bounces } => Ok(render_instanced_lights(
             &posed(case),
@@ -1377,10 +1398,10 @@ pub fn reference(case: &Case, out: &Path) -> std::io::Result<Vec<[f32; 3]>> {
             case.sky.unwrap_or(Vec3::ZERO),
             camera,
             (QW, QH),
-            *samples,
-            *bounces,
+            depth.map_or(*samples, |d| d.samples),
+            depth.map_or(*bounces, |d| d.bounces),
             1,
-            &out.join(format!("cycles_{}", case.name)),
+            &folder(case.name),
         )?
         .pixels),
         Reference::Room => Ok(render_instanced_lights(
@@ -1390,13 +1411,13 @@ pub fn reference(case: &Case, out: &Path) -> std::io::Result<Vec<[f32; 3]>> {
             Vec3::ZERO,
             camera,
             (QW, QH),
-            4096,
-            12,
+            depth.map_or(4096, |d| d.samples),
+            depth.map_or(12, |d| d.bounces),
             1,
-            &if case.movers.is_empty() {
-                out.parent().unwrap().join("m10_gate25_cycles")
-            } else {
-                out.join("cycles_movers")
+            &match depth {
+                Some(_) => folder(case.name),
+                None if case.movers.is_empty() => out.parent().unwrap().join("m10_gate25_cycles"),
+                None => out.join("cycles_movers"),
             },
         )?
         .pixels),
@@ -1412,10 +1433,10 @@ pub fn reference(case: &Case, out: &Path) -> std::io::Result<Vec<[f32; 3]>> {
             case.sky.unwrap_or(Vec3::ZERO),
             camera,
             (QW, QH),
-            1024,
-            *bounces,
+            depth.map_or(1024, |d| d.samples),
+            depth.map_or(*bounces, |d| d.bounces),
             1,
-            &out.join("cycles_field"),
+            &folder("field"),
         )?
         .pixels),
         Reference::Gltf {
@@ -1437,10 +1458,14 @@ pub fn reference(case: &Case, out: &Path) -> std::io::Result<Vec<[f32; 3]>> {
                 .collect();
             let sky = case.sky.unwrap_or(Vec3::ZERO);
             // Development: `SC_CYCLES_BOUNCES=<n>` for Cycles' bounces (4).
-            let bounces: u32 = std::env::var("SC_CYCLES_BOUNCES")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(4);
+            let bounces: u32 = depth.map_or(
+                std::env::var("SC_CYCLES_BOUNCES")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(4),
+                |d| d.bounces,
+            );
+            let samples = depth.map_or(*samples, |d| d.samples);
             let mut job = format!(
                 "\"gltf\": {:?}, \"origin\": [{}, {}, {}], \"camera\": {{\"eye\": {}, \"target\": {}, \"fov\": {}}}, \"size\": [{QW}, {QH}], \"samples\": {samples}, \"bounces\": {bounces}, \"environment\": null, \"sky\": {}, \"suns\": [{}]",
                 path.canonicalize()?.to_string_lossy(),

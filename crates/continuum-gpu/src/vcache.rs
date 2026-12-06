@@ -126,11 +126,12 @@ const AREA_CAP: u32 = 24_576;
 /// geometry's object, listed per frame at most (pairs after the incomplete
 /// list; the shader's `MISSING_CAP`).
 const MISSING_CAP: u32 = 1 << 14;
-/// Probe pixels a frame at most (M4 gate 13), 16 words each (f32): the
-/// exact shares (0–8), then the squared difference between shown and exact
-/// summed over channels (12), the exact value summed over channels (13) and
-/// 1 on a surface (14).
-const MAX_PROBES: u32 = 4096;
+/// Probe samples a frame at most (M4 gate 13; a probe pixel is a block of
+/// them with `error_block`, M39), 32 words each (f32): the exact shares
+/// (0–8), then the squared difference between shown and exact summed over
+/// channels (12), the exact value summed over channels (13), 1 on a
+/// surface (14); the shader's `err_probes` lists the rest.
+const MAX_PROBES: u32 = 8192;
 /// The error-first dial (M30): how many times `bake_budget` the bake
 /// budget's cap rises to at full push, its probes when the caller gives
 /// none, and the read-back frames with nothing pending before the probes
@@ -582,8 +583,25 @@ pub struct CacheOptions {
     /// the sky's computed at the pixel's own point, from which
     /// [`CacheStats::error_estimate`] and [`CacheStats::error_bound`]
     /// estimate the image's relative RMSE from exact lighting. Needs
-    /// hardware ray queries (the sky's share); bounce light is not probed.
+    /// hardware ray queries (the sky's share); bounce light is not probed
+    /// unless `error_paths` is set.
     pub error_probes: u32,
+    /// The probes' references by paths (M39; 0, the default: off; 64 is
+    /// the value measured): paths a probe sample (rounded up to a multiple
+    /// of 64) bring its sky, bounce light and emission with every bounce
+    /// (Lambertian hits at their base colour, a point on each light at
+    /// each hit, Russian roulette from the third bounce), in two
+    /// independent halves whose differences from the shown colour multiply
+    /// to an unbiased squared difference. The report then estimates the
+    /// image's relative RMSE from the scene's lighting with every bounce
+    /// (its lights' shares as before). Reflections beyond the lights' are
+    /// not probed.
+    pub error_paths: u32,
+    /// The probes' blocks (M39; 1, the default: a probe is a pixel): a
+    /// probe covers b×b pixels (up to 8), their differences averaged before
+    /// squaring, so that an image shown averaged b×b is what the report
+    /// estimates. `error_probes` counts blocks; at most 8,192 samples.
+    pub error_block: u32,
     /// The error-first dial (M30; 0, the default: off): the relative RMSE
     /// of the shown image from the same view settled that the bake aims
     /// for. Probes (`error_probes`, 512 if 0) estimate that error
@@ -650,10 +668,43 @@ fn probe_error(d: &[f64], s: &[f64]) -> (f32, f32) {
     let dm = d.iter().sum::<f64>() / n;
     let sm = (s.iter().sum::<f64>() / n).max(1e-30);
     let var = d.iter().map(|x| (x - dm).powi(2)).sum::<f64>() / (n - 1.0).max(1.0);
+    // With paths (M39) a probe's product of differences may be negative;
+    // so may the mean, where the error is small against the paths' noise.
     (
-        ((3.0 * dm).sqrt() / sm) as f32,
-        ((3.0 * (dm + 1.645 * (var / n).sqrt())).sqrt() / sm) as f32,
+        ((3.0 * dm).max(0.0).sqrt() / sm) as f32,
+        ((3.0 * (dm + 1.645 * (var / n).sqrt())).max(0.0).sqrt() / sm) as f32,
     )
+}
+
+/// Probe samples a frame: probe pixels (blocks) times the block's samples,
+/// at most `MAX_PROBES` (M39).
+fn probe_samples(options: &CacheOptions) -> u32 {
+    let b = options.error_block.clamp(1, 8);
+    options.error_probes.saturating_mul(b * b).min(MAX_PROBES)
+}
+
+/// Per probe (a block of samples, M39): its squared difference summed over
+/// channels (the block's mean differences from each half's exact colour,
+/// multiplied; without paths the halves are the same, and with one sample
+/// a block this is M4 gate 13's) and its mean exact value summed over
+/// channels.
+fn probe_blocks(words: &[[f32; 32]], options: &CacheOptions) -> (Vec<f64>, Vec<f64>) {
+    let b = options.error_block.clamp(1, 8) as usize;
+    let (mut d, mut s) = (Vec::new(), Vec::new());
+    for block in words.chunks(b * b) {
+        let n = block.len() as f64;
+        s.push(block.iter().map(|q| q[13] as f64).sum::<f64>() / n);
+        let mut a = [0.0f64; 3];
+        let mut c = [0.0f64; 3];
+        for q in block {
+            for k in 0..3 {
+                a[k] += q[26 + k] as f64 / n;
+                c[k] += q[29 + k] as f64 / n;
+            }
+        }
+        d.push((0..3).map(|k| a[k] * c[k]).sum());
+    }
+    (d, s)
 }
 
 impl Default for CacheOptions {
@@ -718,6 +769,8 @@ impl Default for CacheOptions {
             aa_rays: 1.0,
             fog: None,
             error_probes: 0,
+            error_paths: 0,
+            error_block: 1,
             error_target: 0.0,
             error_frame_ms: 50.0,
             glossy_rays: true,
@@ -2037,7 +2090,7 @@ impl VirtualCache {
                 84,
                 empty(
                     "error probes",
-                    options.error_probes.clamp(1, MAX_PROBES) as u64 * PROBE_BYTES,
+                    probe_samples(&options).max(1) as u64 * PROBE_BYTES,
                     wgpu::BufferUsages::COPY_SRC,
                 ),
             ),
@@ -2449,9 +2502,9 @@ impl VirtualCache {
             .collect();
     }
 
-    /// Probe pixels a frame (M4 gate 13; 0: off): what the buffers hold.
+    /// Probe samples a frame (M4 gate 13; 0: off): what the buffers hold.
     pub(crate) fn probes(&self) -> u32 {
-        self.options.error_probes.min(MAX_PROBES)
+        probe_samples(&self.options)
     }
 
     /// Probe pixels this frame: none while the error-first dial finds
@@ -2910,6 +2963,9 @@ impl VirtualCache {
                         && self.options.sky_lag
                         && bounce_flag("exact_sky", true)) as u32)
                         << 19
+                    // The probes' paths a lane and blocks (M39).
+                    | self.options.error_paths.div_ceil(64).min(127) << 1
+                    | (self.options.error_block.clamp(1, 8) - 1) << 20
                     // Deferred pages re-baked a frame, times this while
                     // the error-first dial pushes (M30).
                     | (if self.dial >= 0.5 { DIAL_BUDGET } else { 1 }) << 24,
@@ -4110,7 +4166,7 @@ impl VirtualCache {
         // The error while flying (M4 gate 13): over the probes, the mean
         // squared difference and mean exact value give the relative RMSE.
         let probes = if record.probed {
-            self.options.error_probes.min(MAX_PROBES) as usize
+            probe_samples(&self.options) as usize
         } else {
             0
         };
@@ -4119,8 +4175,55 @@ impl VirtualCache {
             let at = Self::probes_at(tiles as u64) as usize;
             let p: &[f32] = bytemuck::cast_slice(&raw[at..at + probes * PROBE_BYTES as usize]);
             probe_words.extend(p.as_chunks::<32>().0.iter().copied());
-            let d: Vec<f64> = probe_words.iter().map(|q| q[12] as f64).collect();
-            let s: Vec<f64> = probe_words.iter().map(|q| q[13] as f64).collect();
+            let (d, s) = probe_blocks(&probe_words, &self.options);
+            // Diagnostics: `CONTINUUM_TRACE_PATHS=1` prints the probes'
+            // means (M39): exact, shown less each half, each half's paths.
+            if std::env::var_os("CONTINUUM_TRACE_PATHS").is_some() {
+                let surf: Vec<&[f32; 32]> = probe_words.iter().filter(|q| q[14] > 0.0).collect();
+                let n = surf.len().max(1) as f64;
+                let m = |a: usize, k: usize| {
+                    surf.iter()
+                        .map(|q| (a..a + k).map(|i| q[i] as f64).sum::<f64>())
+                        .sum::<f64>()
+                        / n
+                };
+                eprintln!(
+                    "paths frame {frame}: surfaces {} exact {:.4} shown-A {:.4} shown-B {:.4} paths A {:.4} B {:.4} mean d {:.3e}",
+                    surf.len(),
+                    m(13, 1),
+                    m(26, 3),
+                    m(29, 3),
+                    m(20, 3),
+                    m(23, 3),
+                    d.iter().sum::<f64>() / d.len().max(1) as f64
+                );
+            }
+            if std::env::var("CONTINUUM_TRACE_PATHS").as_deref() == Ok("2") {
+                let per = (self.options.error_block.clamp(1, 8) as usize).pow(2);
+                let mut order: Vec<usize> = (0..d.len()).collect();
+                order.sort_by(|&x, &y| d[y].total_cmp(&d[x]));
+                for &i in order.iter().take(4) {
+                    eprintln!("  block {i}: d {:.3e} s {:.4}", d[i], s[i]);
+                    for q in &probe_words[i * per..(i + 1) * per] {
+                        if q[14] <= 0.0 {
+                            continue;
+                        }
+                        eprintln!(
+                            "    exact {:.4} shown-A {:.4} shown-B {:.4} spec {:.4} diffuse {:.4} bounce {:.4} paths A {:.4} B {:.4} slot {} flags {}",
+                            q[13],
+                            q[26] + q[27] + q[28],
+                            q[29] + q[30] + q[31],
+                            q[11],
+                            q[15],
+                            q[19],
+                            q[20] + q[21] + q[22],
+                            q[23] + q[24] + q[25],
+                            q[9],
+                            q[10]
+                        );
+                    }
+                }
+            }
             let (e, b) = probe_error(&d, &s);
             record.error_estimate = e;
             record.error_bound = b;

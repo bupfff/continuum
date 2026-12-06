@@ -2021,8 +2021,9 @@ fn hw_vc_error_shares(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invoc
     let count = min(arrayLength(&lights), 8u);
     for (var i = 0u; i < 17u; i++) { err_red[17u * li + i] = 0.0; }
     if (e.surf) {
+        let pn = err_probe_normal(k);
         for (var l = 0u; l < count; l++) {
-            let q = err_sample(e.p, e.n, l, li);
+            let q = err_sample(e.p, pn, l, li);
             if (q.g > 0.0) {
                 err_red[17u * li + 2u * l + 1u] = q.g;
                 if (hw_segment_open(e.p, q.w, q.t * (1.0 - 1e-4))) { err_red[17u * li + 2u * l] = q.g; }
@@ -2173,8 +2174,9 @@ fn hw_vc_error_shares_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(loca
     let count = min(arrayLength(&lights), 8u);
     for (var i = 0u; i < 17u; i++) { err_red[17u * li + i] = 0.0; }
     if (e.surf) {
+        let pn = err_probe_normal(k);
         for (var l = 0u; l < count; l++) {
-            let q = err_sample(e.p, e.n, l, li);
+            let q = err_sample(e.p, pn, l, li);
             if (q.g > 0.0) {
                 err_red[17u * li + 2u * l + 1u] = q.g;
                 let t = q.t * (1.0 - 1e-4);
@@ -2192,6 +2194,251 @@ fn hw_vc_error_shares_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(loca
         }
     }
     err_reduce(k, li);
+}
+
+// --- Probes' references by paths (M39, `CacheOptions::error_paths`). ---
+// A probe sample's sky, bounce light and emission with every bounce: paths
+// from its point, cosine-distributed about its (mapped) normal; a hit is
+// Lambertian at its base colour (`bounce_albedo`), adds its emission (as
+// bounce samples do, `vc.extra.x` bit 0), and takes from each light one
+// point drawn on it with a shadow ray (irradiance per unit radiance:
+// the light's area times `err_sample_at`'s weight, times a spot's falloff);
+// a ray that meets nothing sees the sky (`sky_seen`, every direction, as
+// Cycles' world); a back face ends the path (as the bake's samples).
+// Russian roulette from the third bounce. Lanes 0–31 make half A, 32–63
+// half B, each `err_paths()` paths, into words 20–22 and 23–25 (irradiance,
+// RGB).
+
+// A uniform number in [0, 1) from a PCG state.
+fn err_rand(state: ptr<function, u32>) -> f32 {
+    *state = *state * 747796405u + 2891336453u;
+    var w = ((*state >> ((*state >> 28u) + 4u)) ^ *state) * 277803737u;
+    w = (w >> 22u) ^ w;
+    return f32(w >> 8u) / 16777216.0;
+}
+
+// A cosine-distributed direction about unit `n` from (u1, u2).
+fn err_cosine(n: vec3<f32>, u1: f32, u2: f32) -> vec3<f32> {
+    let rr = sqrt(u1);
+    let a = 6.2831853 * u2;
+    return normalize(bin_world(n, vec3<f32>(rr * cos(a), rr * sin(a), sqrt(max(1.0 - u1, 0.0)))));
+}
+
+// A path's hit, shaded but not yet lit: whether it reflects (not a back
+// face), its point (offset off it), normal and base colour.
+struct ErrVertex {
+    ok: bool,
+    hp: vec3<f32>,
+    hn: vec3<f32>,
+    albedo: vec3<f32>,
+}
+
+// Hit `hit` of the ray from `p` along `dir`: its emission into `l` (times
+// `t`) and its vertex.
+fn err_vertex(p: vec3<f32>, dir: vec3<f32>, hit: Hit, t: vec3<f32>, l: ptr<function, vec3<f32>>) -> ErrVertex {
+    var v: ErrVertex;
+    v.ok = false;
+    let x = p + dir * hit.distance;
+    let tv = 3u * hit.tri;
+    let geometric = normal_to_world(hit.mesh, cross(tris[tv + 1u].xyz - tris[tv].xyz, tris[tv + 2u].xyz - tris[tv].xyz));
+    if (dot(geometric, dir) > 0.0) { return v; }
+    // Texture and emission at about a pixel's footprint from the hit;
+    // emission always (it lights the scene whether or not the cache
+    // gathers it).
+    let footprint = hit.distance * 1e-3;
+    *l += t * bounce_emission_at(hit.mesh, hit.tri, x, footprint);
+    v.ok = true;
+    v.hn = shading_normal(hit.mesh, hit.tri, x, -dir);
+    v.hp = x + hit.normal * surface_offset(length(x));
+    v.albedo = bounce_albedo(hit.mesh, hit.tri, x, footprint);
+    return v;
+}
+
+// One point drawn on light `l` from vertex `v`: its direction and distance
+// (`w`, `t`) and the irradiance it stands for if open (`g`, RGB in `e`).
+struct ErrNee {
+    w: vec3<f32>,
+    t: f32,
+    e: vec3<f32>,
+}
+
+fn err_nee(v: ErrVertex, l: u32, state: ptr<function, u32>) -> ErrNee {
+    var out: ErrNee;
+    out.e = vec3<f32>(0.0);
+    let r = lights[l];
+    if (!faces_light(r, v.hp, v.hn)) { return out; }
+    // Behind a one-sided rectangle: none (as `rect_open`; a point just
+    // above the room's skylight panel saw its back at a centimetre).
+    if (!is_sphere(r) && r.corner.w > 0.5 && dot(cross(r.edge_u.xyz, r.edge_v.xyz), r.corner.xyz - v.hp) >= 0.0) { return out; }
+    let g = vec2<f32>(err_rand(state), err_rand(state));
+    let q = err_sample_at(v.hp, v.hn, l, g);
+    if (q.g <= 0.0) { return out; }
+    var area = length(cross(r.edge_u.xyz, r.edge_v.xyz));
+    if (is_sphere(r)) { area = 3.14159265 * r.edge_u.x * r.edge_u.x; }
+    out.w = q.w;
+    out.t = q.t;
+    out.e = r.radiance.xyz * (q.g * area * spot_falloff(r, normalize(v.hp - light_center(r))));
+    return out;
+}
+
+// After a vertex's light: its throughput `t` times its colour, and the
+// next direction, or false where Russian roulette ends the path.
+fn err_next(v: ErrVertex, depth: u32, t: ptr<function, vec3<f32>>, dir: ptr<function, vec3<f32>>, state: ptr<function, u32>) -> bool {
+    *t *= v.albedo;
+    if (depth >= 3u) {
+        let keep = min(max(max(v.albedo.x, v.albedo.y), v.albedo.z), 0.95);
+        if (err_rand(state) >= keep) { return false; }
+        *t /= keep;
+    }
+    if (max(max((*t).x, (*t).y), (*t).z) <= 0.0) { return false; }
+    *dir = err_cosine(v.hn, err_rand(state), err_rand(state));
+    return true;
+}
+
+// The radiance a path brings back along `dir` from `p` (on object `own`).
+fn err_path(p0: vec3<f32>, d0: vec3<f32>, own: u32, state: ptr<function, u32>) -> vec3<f32> {
+    var l = vec3<f32>(0.0);
+    var t = vec3<f32>(1.0);
+    var p = p0;
+    var dir = d0;
+    var own_now = own;
+    for (var depth = 0u; depth < 64u; depth++) {
+        let hit = hw_bounce_hit(p, dir, own_now);
+        if (hit.mesh == NONE) {
+            if (vc.sky.y == 1u) { l += t * sky_seen(dir); }
+            break;
+        }
+        let v = err_vertex(p, dir, hit, t, &l);
+        if (!v.ok) { break; }
+        for (var k = 0u; k < arrayLength(&lights); k++) {
+            let n = err_nee(v, k, state);
+            if (n.e.x + n.e.y + n.e.z > 0.0 && hw_segment_open(v.hp, n.w, n.t * (1.0 - 1e-4))) {
+                l += t * v.albedo * n.e / 3.14159265;
+            }
+        }
+        if (!err_next(v, depth, &t, &dir, state)) { break; }
+        p = v.hp;
+        own_now = hit.mesh;
+    }
+    return l;
+}
+
+// `err_path` with movers: its rays see them too.
+fn err_path_movers(p0: vec3<f32>, d0: vec3<f32>, own: u32, state: ptr<function, u32>) -> vec3<f32> {
+    var l = vec3<f32>(0.0);
+    var t = vec3<f32>(1.0);
+    var p = p0;
+    var dir = d0;
+    var own_now = own;
+    for (var depth = 0u; depth < 64u; depth++) {
+        let hit = hw_bounce_hit_movers(p, dir, own_now);
+        if (hit.mesh == NONE) {
+            if (vc.sky.y == 1u) { l += t * sky_seen(dir); }
+            break;
+        }
+        let v = err_vertex(p, dir, hit, t, &l);
+        if (!v.ok) { break; }
+        for (var k = 0u; k < arrayLength(&lights); k++) {
+            let n = err_nee(v, k, state);
+            let reach = n.t * (1.0 - 1e-4);
+            if (n.e.x + n.e.y + n.e.z > 0.0 && hw_segment_open(v.hp, n.w, reach) && hw_movers_open(v.hp, n.w, reach)) {
+                l += t * v.albedo * n.e / 3.14159265;
+            }
+        }
+        if (!err_next(v, depth, &t, &dir, state)) { break; }
+        p = v.hp;
+        own_now = hit.mesh;
+    }
+    return l;
+}
+
+// Probe `k`'s normal as shading bends it (its normal map's; M39: the
+// lights' shares weigh their points by it, as shading does, so a light
+// below the surface's own horizon but above the map's is shadowed by the
+// surface itself rather than counted whole).
+fn err_probe_normal(k: u32) -> vec3<f32> {
+    let gp = err_probe_pixel(k);
+    let pixel = gp.y * u32(camera.params.x) + gp.x;
+    let dir = camera_dir(gp);
+    let hit = recorded_hit(pixel, dir);
+    if (hit.mesh == NONE) { return vec3<f32>(0.0, 0.0, 1.0); }
+    let surface = camera.eye.xyz + dir * hit.distance;
+    return mapped_normal(hit.mesh, hit.tri, surface, shading_normal(hit.mesh, hit.tri, surface, -dir), hit.distance, dir);
+}
+
+// Probe `k`'s geometric normal, facing the camera.
+fn err_probe_face(k: u32) -> vec3<f32> {
+    let gp = err_probe_pixel(k);
+    let pixel = gp.y * u32(camera.params.x) + gp.x;
+    let dir = camera_dir(gp);
+    return recorded_hit(pixel, dir).normal;
+}
+
+// Lane `li`'s first direction of its path `i`: stratified over its half's
+// paths (a jittered 8 × 4·paths grid in the cosine map).
+fn err_first(n: vec3<f32>, li: u32, i: u32, state: ptr<function, u32>) -> vec3<f32> {
+    let paths = err_paths();
+    let s = (li & 31u) + 32u * i;
+    let rows = 4u * paths;
+    let u1 = (f32(s / 8u) + err_rand(state)) / f32(rows);
+    let u2 = (f32(s % 8u) + err_rand(state)) / 8.0;
+    return err_cosine(n, u1, u2);
+}
+
+// Lane sums into probe `k`'s halves: lanes 0–31 into words 20–22, 32–63
+// into 23–25 (each the mean over its half's paths of π times a path's
+// radiance: irradiance).
+fn err_paths_reduce(k: u32, li: u32, total: vec3<f32>) {
+    err_bounce_wg[li] = total;
+    workgroupBarrier();
+    if (li < 2u && k < vc.extra.z) {
+        var s = vec3<f32>(0.0);
+        for (var j = 0u; j < 32u; j++) { s += err_bounce_wg[32u * li + j]; }
+        s *= 3.14159265 / f32(32u * max(err_paths(), 1u));
+        err_probes[32u * k + 20u + 3u * li] = s.x;
+        err_probes[32u * k + 21u + 3u * li] = s.y;
+        err_probes[32u * k + 22u + 3u * li] = s.z;
+    }
+}
+
+// One workgroup per probe sample (M39): its two halves' paths.
+@compute @workgroup_size(64)
+fn hw_vc_error_paths(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    lane = li;
+    let k = wg.x;
+    let e = err_probe(k);
+    var total = vec3<f32>(0.0);
+    if (e.surf) {
+        let n = err_probe_normal(k);
+        let face = err_probe_face(k);
+        var state = vc_hash(vec3<u32>(k, li, vc.counts.y * 0x9E3779B1u)) | 1u;
+        for (var i = 0u; i < err_paths(); i++) {
+            // Below the surface itself (the map's normal leaning past it):
+            // nothing comes.
+            let d = err_first(n, li, i, &state);
+            if (dot(d, face) > 0.0) { total += err_path(e.p, d, e.mesh, &state); }
+        }
+    }
+    err_paths_reduce(k, li, total);
+}
+
+// `hw_vc_error_paths` with movers.
+@compute @workgroup_size(64)
+fn hw_vc_error_paths_movers(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    lane = li;
+    let k = wg.x;
+    let e = err_probe(k);
+    var total = vec3<f32>(0.0);
+    if (e.surf) {
+        let n = err_probe_normal(k);
+        let face = err_probe_face(k);
+        var state = vc_hash(vec3<u32>(k, li, vc.counts.y * 0x9E3779B1u)) | 1u;
+        for (var i = 0u; i < err_paths(); i++) {
+            let d = err_first(n, li, i, &state);
+            if (dot(d, face) > 0.0) { total += err_path_movers(e.p, d, e.mesh, &state); }
+        }
+    }
+    err_paths_reduce(k, li, total);
 }
 
 // --- World-space bounce cells: gathering (M35, DESIGN §3.4b). ---

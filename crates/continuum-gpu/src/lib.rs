@@ -891,6 +891,8 @@ const HW_ENTRY_POINTS: &[&str] = &[
     "hw_vc_error_shares_movers",
     "hw_vc_error_bounce",
     "hw_vc_error_bounce_movers",
+    "hw_vc_error_paths",
+    "hw_vc_error_paths_movers",
     "hw_aa_list",
     "hw_aa_args",
     "hw_aa",

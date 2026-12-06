@@ -747,6 +747,8 @@ fn bind_group(
             });
         }
     }
+    // The base colours and their sampler, each where the entry uses it (a
+    // normal map's reads use the sampler alone, M39).
     if let Some(t) = textures
         && keep.contains(&55)
     {
@@ -754,6 +756,10 @@ fn bind_group(
             binding: 55,
             resource: wgpu::BindingResource::TextureView(&t.view),
         });
+    }
+    if let Some(t) = textures
+        && keep.contains(&56)
+    {
         entries.push(wgpu::BindGroupEntry {
             binding: 56,
             resource: wgpu::BindingResource::Sampler(&t.sampler),
@@ -1969,8 +1975,15 @@ impl InstancedRenderer {
             } else {
                 kernel.pass("hw_vc_error_shares")
             });
-            // Bounce light at the probes' points (M30).
-            if cache.as_ref().is_some_and(|o| o.indirect) {
+            // References by paths (M39): every bounce, the sky with them.
+            if cache.as_ref().is_some_and(|o| o.error_paths > 0) {
+                passes.push(if hw.movers.is_some() {
+                    kernel.pass("hw_vc_error_paths_movers")
+                } else {
+                    kernel.pass("hw_vc_error_paths")
+                });
+            } else if cache.as_ref().is_some_and(|o| o.indirect) {
+                // Bounce light at the probes' points (M30).
                 passes.push(if hw.movers.is_some() {
                     kernel.pass("hw_vc_error_bounce_movers")
                 } else {
@@ -2013,7 +2026,9 @@ impl InstancedRenderer {
                     "hw_vc_error_shares"
                     | "hw_vc_error_shares_movers"
                     | "hw_vc_error_bounce"
-                    | "hw_vc_error_bounce_movers" => CameraDispatch::ProbeGroups,
+                    | "hw_vc_error_bounce_movers"
+                    | "hw_vc_error_paths"
+                    | "hw_vc_error_paths_movers" => CameraDispatch::ProbeGroups,
                     "vc_error_probes" => CameraDispatch::Probes,
                     "vc_args_edges" => CameraDispatch::One,
                     "vc_shade_edges" | "hw_vc_shade_edges" => CameraDispatch::Listed,
