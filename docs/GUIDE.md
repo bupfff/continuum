@@ -553,6 +553,22 @@ For a window, see `apps/viewer`, which flies through a file with
     good enough to rely on: a deforming character can settle up to 0.3
     points further from a reference, and Sponza's error rises for its
     first seconds after a stop (`docs/results/m30-development.md`).
+  - `cache_options.error_stop` (experimental, M39; 0 by default) asks
+    for an error against the scene's lighting with every bounce, say
+    0.10, and stops the bake once the probes' bound says the image is
+    within it. Set `error_paths` (64) with it, and `error_block` for a
+    supersampled image. The bake then holds the image still for 8 frames
+    and pools their probes. If the pooled bound is under the target, it
+    stops: no bake and no probes until the camera, a light, a mover or
+    the size changes. Otherwise it resumes, or, with nothing left to
+    bake, says the target is out of reach. `Renderer::stats()` gives
+    `stop` (`ErrorStop::Working`, `Checking`, `Met`, `Unmet`) with
+    `stop_estimate` and `stop_bound`. Against Cycles every met stop was
+    within its target, at 2–79% of the work of a full settle from cold
+    (`docs/results/m39-gate2.md`). Set the target in the configuration
+    you render: an error per pixel at one-pixel blocks runs higher and
+    noisier than the same image's averaged 4×4, and glossy scenes'
+    reflections are not probed.
   - `cache_options.bounce_cells` (experimental, M35–M36; off by default)
     takes bounce light from world-space cells instead of the pages' samples
     (DESIGN §3.4b): every bounce, by rays at each cell's hits, each cell

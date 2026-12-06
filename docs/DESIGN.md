@@ -199,6 +199,36 @@ neural radiance caching (Müller 2021) use sparse unbiased paths against a
 cache; Rousselle et al. (2012) two sample buffers for a filter's error.
 Here nothing is blended into the image: the paths only report it.
 
+**The bound stops the work (M39 G2, `CacheOptions::error_stop`, ε; off
+by default).** While working, the bake runs as without it. Once the latest
+report's bound is under ε, or the cache is quiet, the bake holds:
+
+- nothing is planned, baked or evicted, so the image stays still;
+- the held frames' probes are pooled (one image, more probes);
+- after 8 held frames, a pooled bound under ε is **met**;
+- otherwise the bake resumes, or, with nothing left to bake, the stop is
+  **unmet** and says so.
+
+Met and unmet run no probes and no bake until any change. The relative
+error's denominator is the shown image's mean over a whole-image grid,
+less the probes' mean difference. **G2, failed on criterion 4 only**
+(`docs/results/m39-gate2.md`):
+
+- Against Cycles at 64 bounces, 0 of 13 met stops were above ε (0.55–0.97
+  ε).
+- The work was 0.43× and 0.60× a baseline's at the looser and tighter ε
+  (cold starts 2–79%, large edits 0.92–1.17×).
+- Every stop stayed quiet afterwards, and every unreachable ε was said.
+- A met frame cost 1.024× a settled one in the room. The field and
+  textured Sponza never met at 1280×720, whose per-pixel error exceeds the
+  4×4-averaged one that set ε.
+- The stop is only as honest as the report: textured Sponza met 30% at an
+  actual 31.44% (reflections not probed).
+
+Prior art (hedged): Hachisuka, Jarosz and Jensen (2010) render progressive
+photon mapping to a user's error bound; Lischinski, Smits and Greenberg
+(1994) steer radiosity refinement by a posteriori bounds.
+
 ### 3.4 Prefiltered hybrid hierarchy (infrastructure)
 
 One hierarchy whose leaves are triangle clusters (imported assets), field bricks
@@ -2317,7 +2347,7 @@ environments are a fine niche).
 | Visibility's worst case (dense, thin, grazing, overlapping) | Cones capped at 4,096 visits after 13 ms (M5 G14); foliage (M32) | No sweep of cost against density or overlap |
 | Invalidation under change (movers, lights, doors, destruction, several bounces) | Rigid movers exact (0.84% of pages a frame); moving lights on a lattice (M9 G6); free re-colouring | Doors, deletion, bounce under motion (cells static only); worst case per edit |
 | Convergence after a change | Time to accuracy in the scorecard (E2) | Per edit |
-| A defensible error model | A 95% bound per frame from probes, every bounce (M39 G1: held in 24 of 25 checks against Cycles, 0.87–1.21×) | Reflections and the shown surface not probed; not yet driving the work; no propagation across bounces |
+| A defensible error model | A 95% bound per frame from probes, every bounce (M39 G1: held in 24 of 25 checks against Cycles, 0.87–1.21×) | Reflections and the shown surface not probed; it stops the work (M39 G2: 0 of 13 stops above ε, work 0.43–0.60×) but does not yet say where to bake; no propagation across bounces |
 | Streaming with off-screen influence | Certified (M14 G5–G7: 36,864 rocks, shadows within a 12 m margin) | Mostly done |
 | GPU execution on NVIDIA hardware | None | `docs/BENCHMARK.md`, needs funds |
 | Novelty against prior work | §9; cells cite Binder 2019, SHaRC, Ward | Add: neural radiance caching (Müller 2021), DDGI at scale (Majercik 2021), light field probes (2017), incremental instant radiosity (Laine 2007), neural visibility cache (JCGT 2025) |
@@ -2363,27 +2393,28 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-06, after M39 gate 1; v0.3.2 + M35–M39).**
+**Start here (updated 2026-12-06, after M39 gate 2; v0.3.2 + M35–M39).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
-  (§3.9). P1 (M38 G1) failed: six of nine edits pass; E1 and E8 spread
-  through bounce light. P2's first half **passed** (M39 G1): each frame's
-  error against every bounce, by paths from 512 probes in two independent
-  halves (`CacheOptions::error_paths` 64, `error_block`); against Cycles
-  the bound held in 24 of 25 checks, the estimate 0.87–1.21×, +1.84 ms a
-  frame at most. Not probed: reflections beyond the lights' (textured
-  Sponza 0.45–0.69×), the shown surface itself (the field 0.87–0.92×).
-- **Next:** (1) M39 G2, the bound drives the work (M30's dial on the
-  every-bounce report: bake where probes find error, stop under ε);
-  (2) M38 G2's levers (`m38-gate1.md`: propagate light changes instead
-  of re-gathering, a 100 ms frame ceiling); (3) P3, the stress suite.
+  (§3.9). P1 (M38 G1) failed: E1 and E8 spread through bounce light. P2:
+  M39 G1 **passed** (each frame's error against every bounce, by paths
+  from 512 probes; `error_paths` 64); M39 G2 **failed on criterion 4
+  only**: `error_stop` ε stops the bake once the held image's pooled
+  bound is under ε. Against Cycles, 0 of 13 met stops were above ε, the
+  work was 0.43× and 0.60× a baseline's, and every unreachable ε was said.
+  The field and textured Sponza never met at 1280×720, where the per-pixel
+  error exceeds the 4×4-averaged one that set ε.
+- **Next:** (1) M39 G3: bake where the probes find error (E2 and E3
+  saved nothing), with criterion 4's ε per configuration
+  (`m39-gate2.md`'s levers); (2) M38 G2's levers (propagate light changes,
+  a 100 ms frame ceiling); (3) P3, the stress suite.
 - **Pitfalls:** probe pixels follow the frame counter, so identical runs
-  draw the same probes at the same check (a rehearsal's unlucky draw
-  repeats in the gate). A runtime branch into movers' code binds their
-  buffers (naga's static reach): give movers their own entry. Sponza's
-  added frame time swings ±1 ms between runs: profile passes, time over
-  rounds. `cargo fmt --all` (twice) and clippy before pushing; `smoke`
-  after shader or binding changes; a GPU hang logs the user out.
+  draw the same probes (a rehearsal's draw repeats in the gate). Set a
+  criterion's ε in the configuration it runs (resolution, block). One
+  frame's bound is heavy-tailed: pool held frames. The field's default
+  budget can sit on the same 47 pages for hundreds of frames. `cargo fmt
+  --all` (twice), clippy, `smoke` after shader changes; a GPU hang logs
+  the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.
@@ -3181,7 +3212,7 @@ let frame = renderer.render(&camera); // frame.image, frame.certified_error
 | M36 cells that do not leak (§3.4b's risks) | Bounce cells kept from carrying light through thin walls | Planned 2026-11-30: the leak scene (a dim room across a 2 cm wall with a doorway) 21% too bright with cells (26.00% from Cycles, pages 13.58%). G1 `cell_walls`: each cell's openness along its surface, centred points, hit cells at most a level coarser (rehearsal **failed** on settling, gate not run, 2026-11-30: the leak scene 17.87% → 7.45% from Cycles at 32 bounces, the rest equal or better; but clay Sponza settles 2.2× slower, the field 1.32×; `docs/results/m36-gate1.md`). In development | 2 |
 | M37 cells by default (§3.4b) | Bounce light from world-space cells in every static scene | G1 the scorecard's eight scenes and clay Sponza against the pages (**failed** on settling, 2026-11-30: clay Sponza 1.288× from cold, one start; everything else passed: against Cycles Sponza 20.73% → 19.59%, the room 5.79% → 2.18%, the field 2.59% → 2.24%, clay Sponza 33.97% → 9.87%, the rest within ±0.01; frames within 1.10×, the foliage 0.80× moving; `docs/results/m37-gate1.md`). Cells stay opt-in | 2 (1 spent) |
 | M38 the editing benchmark (P1, §3.9) | Edits whose cost follows the change: movers, a door, a deleted wall, lights moved, added and recoloured | G1 (stub 2026-12-04, `m38_gate1.rs`): nine scripted edits in the leak scene and Sponza against a fresh renderer in the edited state: exact after each (within 0.5%), local edits at most 0.25× the cold start's time to within 1%, large ones at most 1.0×, every frame under 100 ms || G1 **failed** all three criteria, 2026-12-05 (`docs/results/m38-gate1.md`): E1 0.342× and E8 0.393× of a cold start against 0.25× (changes local in geometry, broad in bounce light); E2 settled 0.685% in one of five starts; E8's worst frame 104.6 ms. The other six edits pass: local 0.001–0.062×, large 0.116–0.698× |
-| M39 the error report with every bounce (P2, §3.9) | Each frame's error against the scene's lighting with every bounce, stated and bounded | G1 (stub 2026-12-05, `m39_gate1.rs`): probes' references by paths (lights' shares as M4 G13; sky, bounce light and emission by paths in two independent halves, whose product is unbiased for the squared difference), blocks of render pixels for supersampled images; 25 checks (the room, clay Sponza and the field settled and after motion; the leak scene before and after three edits) against Cycles at 64 bounces: the bound holds in at least 23, the estimate within 0.75–1.33× where the error is at least 2%, at most 3 ms a frame. **passed** 2026-12-06: bound held in 24 of 25 (clay Sponza's stop 0.95×), estimate 0.87–1.21× in 25 of 25, probes +1.84 ms at most (`docs/results/m39-gate1.md`; textured Sponza reported 0.45–0.69×: reflections not probed). G2 (stub 2026-12-06, `m39_gate2.rs`): the bound drives the work: `error_stop` ε (against every bounce) stops the bake once the bound is under ε, verified by the held image's probes pooled, and says when ε is out of reach; cold starts (the room, clay Sponza, the field) and the leak session against a baseline without it, every stop checked against Cycles: actual at most ε at all but one met stop (1.2 ε at most), the work at most 0.5× the baseline's at the looser ε and 0.8× at the tighter, no probes or bakes after a stop, unreachable ε said, a met frame at most 1.05× a settled one. G2 **failed** 2026-12-06 on criterion 4 only (`docs/results/m39-gate2.md`): 0 of 13 met stops above ε against Cycles (worst 0.97 ε), work 0.43× the baseline at the looser ε and 0.60× at the tighter, every stop quiet and every unreachable ε said unmet; a met frame 1.024× a settled one in the room, but the field and textured Sponza never met at 1280×720 (criterion 4’s ε came from the 4×4-averaged error, not the per-pixel one) | 2 (2 spent) |
+| M39 the error report with every bounce (P2, §3.9) | Each frame's error against the scene's lighting with every bounce, stated and bounded | G1 (stub 2026-12-05, `m39_gate1.rs`): probes' references by paths (lights' shares as M4 G13; sky, bounce light and emission by paths in two independent halves, whose product is unbiased for the squared difference), blocks of render pixels for supersampled images; 25 checks (the room, clay Sponza and the field settled and after motion; the leak scene before and after three edits) against Cycles at 64 bounces: the bound holds in at least 23, the estimate within 0.75–1.33× where the error is at least 2%, at most 3 ms a frame. **passed** 2026-12-06: bound held in 24 of 25 (clay Sponza's stop 0.95×), estimate 0.87–1.21× in 25 of 25, probes +1.84 ms at most (`docs/results/m39-gate1.md`; textured Sponza reported 0.45–0.69×: reflections not probed). G2 (stub 2026-12-06, `m39_gate2.rs`): the bound drives the work: `error_stop` ε (against every bounce) stops the bake once the bound is under ε, verified by the held image's probes pooled, and says when ε is out of reach; cold starts (the room, clay Sponza, the field) and the leak session against a baseline without it, every stop checked against Cycles: actual at most ε at all but one met stop (1.2 ε at most), the work at most 0.5× the baseline's at the looser ε and 0.8× at the tighter, no probes or bakes after a stop, unreachable ε said, a met frame at most 1.05× a settled one. G2 **failed** 2026-12-06 on criterion 4 only (`docs/results/m39-gate2.md`): 0 of 13 met stops above ε against Cycles (worst 0.97 ε), work 0.43× the baseline at the looser ε and 0.60× at the tighter, every stop quiet and every unreachable ε said unmet; a met frame 1.024× a settled one in the room, but the field and textured Sponza never met at 1280×720 (criterion 4's ε came from the 4×4-averaged error, not the per-pixel one) | 2 (2 spent) |
 
 ## 7. Benchmark protocol
 
