@@ -164,6 +164,45 @@ second hit (roulette began there). **Roulette at every hit:** Sponza
 5.96% / 6.27% against 5.94%; clay Sponza 35.62% / 36.78% against 33.96%;
 field 2.77% / 3.25% against 2.59%; Sponza 15.68% / 18.44% against 24.04%).
 
+## Rehearsal 2 (roulette at every hit; `M39_REHEARSE=1`, 6.2 min)
+
+Spotlight's indexer held one CPU core throughout (system process, left
+alone). Criterion 3 (one round of 30 frames): room +1.86 ms, field
++0.51 ms, Sponza +1.59 ms: **pass**.
+
+| Scene | Check | Estimate | Bound | Actual | Est. / actual | Bound holds |
+|---|---|---|---|---|---|---|
+| room | stop | 6.25% | 6.54% | 6.09% | 1.03 | yes |
+| room | settled (47) | 5.67% | 5.95% | 6.09% | 0.93 | **no** |
+| clay Sponza | stop | 34.48% | 35.56% | 36.27% | 0.95 | **no** |
+| clay Sponza | settled (69) | 36.39% | 37.63% | 36.27% | 1.00 | yes |
+| field | stop | 2.85% | 3.41% | 3.11% | 0.92 | yes |
+| field | settled (103) | 2.26% | 2.65% | 2.62% | 0.86 | yes |
+| Sponza (reported) | stop | 12.87% | 14.87% | 24.08% | 0.53 | no |
+| Sponza (reported) | settled (283) | 13.11% | 15.63% | 24.02% | 0.55 | no |
+| leak | before, settled (88) | 6.79% | 7.17% | 6.46% | 1.05 | yes |
+| leak | E1 +2 | 153.98% | 180.83% | 158.05% | 0.97 | yes |
+| leak | E1 settled (33) | 5.63% | 6.02% | 5.51% | 1.02 | yes |
+
+Criterion 1: 7 of 9: **fail**. Criterion 2: 9 of 9: pass.
+
+- The probes' pixels follow the frame counter (`err_probe_pixel`'s R2
+  offset), and every run reaches each check at the same frame: the two
+  rehearsals drew the same pixels at each check (only the paths differ),
+  and the gate's clay Sponza stop check will draw them again (its settled
+  checks come at other frames). That draw is about 2 standard errors
+  under the actual both times (0.96×, 0.95×); its settled check 0.99×,
+  1.00×.
+- Over both rehearsals the counted ratios run 0.86–1.05 (mean 0.98); 3 of
+  18 bounds missed, against the 5% a calibrated 95% bound would miss. Two
+  of the three are a draw repeated; the room's settled miss came from the
+  paths' noise on the same pixels (5.90% and 5.67%).
+- What is left within the stub's terms (512 blocks, 64 paths, the bound
+  as mean plus 1.645 standard errors) is the bias where the probes cannot
+  see an error (the field's shown surface, about 1.3 points in
+  quadrature) and the skew of the squared differences, which a normal
+  bound on 512 probes under-covers. Both need a change the stub fixes.
+
 ## Closest prior art (a first look, not yet a full literature check)
 
 - **Sparse unbiased paths against a radiance cache:** Neural Two-Level
