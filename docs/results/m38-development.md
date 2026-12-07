@@ -375,3 +375,137 @@ Criteria 1 and 3 pass, with little margin in places: E2 settles at 0.463%
 of a 0.5% bar, and Sponza's worst frames reach 93.8 and 99.1 ms of 100 ms.
 Criterion 2 fails on E1 and E8, the two edits whose change is broad in
 bounce light (above). Nine minutes for the whole rehearsal.
+
+## Gate 2's development (2026-12-06; after the stub, eaa1f9f)
+
+Gate 2 keeps gate 1's benchmark and criteria and adds a fourth: no frame
+after an edit further from the reference than the image before it (or 1%).
+
+**Baseline** (the code at the stub, one start each, `M38_REHEARSE=1`):
+criteria 1, 2 and 4 failed, 3 passed. E1 0.387× (0.25×), E8 0.322×; E2
+never within 1% (settled 1.095% from the reference); criterion 4: E1's first
+two frames 68.8% from the reference against 16.5% before the move (4.18×),
+E7's 2.4% against 1.5% (1.56×).
+
+**The broken frames were pixels without a page.** E1's first two frames
+show a white patch on the floor where the crate stood. Re-baking every page
+in view the move left stale within its frame (1,589 pages instead of 844)
+changed nothing: the floor under the crate was never seen, so no page at
+any mip covered it once the move invalidated the coarse ones out of view,
+and a pixel without a page was shaded with unshadowed light and the open
+sky until its request came back two frames later (here the bright room's
+light, through the wall). Such pixels are now guessed by rays: one shadow
+ray to each light's centre, and four to the sky (45° from the normal) that
+read the cache where they meet a surface for bounce light (without asking
+for pages: asking changed the pages a settled view holds, and E3 settled
+0.86% from the reference). E1's first frames: 68.3% → 15.1% with the
+shadow rays alone → 6.2% with the bounce rays (frame 3's own 6.1%).
+
+Through the compute module's shading pass (which shades whenever movers
+are in the scene) the rays walk the hierarchy; its error probes, which
+shade probes as pixels are shaded, have no room for the hierarchy's four
+buffers (30 of 29), so they keep the unshadowed guess: for a pixel without
+a page they state that guess's error, a high estimate. No entry point's
+buffer count changed.
+
+**E2's order-dependent residual.** While something moves, the ledger lists
+only pages in view; pages out of view wait for the drain at rest. Second-
+level samples in view gathered right after the move read those pages'
+one-bounce light from before it (not yet marked pending) and completed;
+nothing retried them when the drain re-gathered the pages. An edit (a move
+after rest) now lists every page past the threshold at once, those in view
+first. E2 settled 1.095% → 0.27%, E1 0.25% → 0.005%.
+
+**Smaller parts.** The frame after an edit runs the stale pass (the
+edit's deferred pages are counted two frames late, and counts from before
+the move no longer clear the flag); an edit's frame re-bakes the pages in
+view it leaves stale up to 80 ms (they showed light from before the edit
+until the stale pass reached them); frames an edit's re-bake lengthens
+shrink neither the bake budget nor its cap (after E3 the cap fell to its
+floor and regrew 5% a frame: 60 frames at 1,000 units; E3 1.08× → 0.47×);
+an absolute ceiling on the floor overrun (`frame_ceiling_ms`, 90 ms).
+
+**Tried and taken out: a quick first pass of bounce light.** After an
+edit, each listed page's centre sample gathered alone (a ninth of a page's
+cost) and its change carried to the other eight (a ratio per component
+within 4× either way, else the difference), in both planes, the pages'
+marks kept so the full gathers still follow. E1's error reached 1.9% by
+frame 13 (frame 28 without), but stalled there and rose to 2.5–2.7% once
+the full gathers landed (they read hits' one-bounce light the quick pass
+had spread, wrong where a page's samples differ, as across the crate's
+shadow), so E1 took longer to reach 1% (0.68 s against 0.58 s; one round
+or two). Even without the regression the approximation stalls near 2%:
+reaching 1% still waits for the full gathers.
+
+Variants, E1–E3, one start each (`CONTINUUM_EDIT`; ratio to t_cold, t_cold
+varying 1.15–1.47 s for E1 between runs):
+
+| Parts | E1 | E2 | E3 | E2 settled |
+|---|---|---|---|---|
+| none (the guess only) | 0.363× | 0.791× | 1.082× | 0.441% |
+| frame, after | 0.452× | 0.781× | 1.244× | 0.381% |
+| frame, after, list | 0.441× | 0.694× | 0.944× | 0.265% |
+| frame, after, list, quick | 0.533× | 0.779× | 1.077× | 0.265% |
+| frame, after, list, budget | 0.482× | 0.626× | 0.470× | 0.261% |
+| frame, after, list, quick, budget | 0.594× | 0.905× | 0.464× | 0.260% |
+
+**Rehearsal 1** (one start each, the parts above without the quick
+pass): criterion 1 passed; 2 failed on E1 (0.449×; E8 0.210× within its
+bar, from 0.322×); 3 failed on E8 (101.7 ms); 4 failed on E7 (2.4% against
+1.5% before the edit).
+
+- **E8's 102 ms**: frames an edit's re-bake lengthened did not shrink the
+  budget, and `deferred` held that for the 65 frames Sponza's deferred
+  pages took to drain, with frames of 80–102 ms. The ceiling now applies
+  to those frames too.
+- **E7's first edit frame took 104 ms**: before the re-bake's cost is
+  measured (the first edit of a session) the edit's frame re-baked every
+  stale page in view. Now raised only once measured.
+- **E7's first frames**: the moved plant's own pages showed the open sky
+  (a moved object's sky is a guess until re-baked, and its re-bake waited
+  30 frames after the move, built for objects that keep moving). After an
+  edit they now keep their sky from before the move (1 m away) until it is
+  re-baked, which comes at once (a move that goes on lists them again,
+  with the wait): E7's first two frames 2.38% → 1.22% from the reference
+  (1.53% before the edit).
+
+**Rehearsal 2** (with the three fixes above): criteria 1, 3 and 4 passed;
+2 failed on E1 (0.440×) and E8 (0.446×; 0.210× in rehearsal 1, when its
+frames reached 102 ms). E8's worst frame 98.9 ms. Sponza alone, E7 and E8
+with cold starts, one start each:
+
+| Parts | E7 | E8 | E8's worst frame | E7 before, worst after |
+|---|---|---|---|---|
+| without the sky part | 0.038× | 0.350× | 102.1 ms | 1.5%, 2.4% |
+| all | 0.059× | 0.285× | 98.9 ms | 1.5%, 1.2% |
+
+The same code put E8 at 0.446× and 0.285× in two runs (t_edit 21.9 s and
+14.7 s): its ratio is noisy. Its worst frame came within 2 ms of the bar
+in every run under a ceiling of 90 ms (frames overshoot it by about
+10 ms), so the ceiling is now 80 ms.
+
+**Rehearsal 3** (ceiling 80 ms; one start each; 9.1 min):
+
+| Edit | Ratio (bar) | Settled error | Worst frame | Before, worst after |
+|---|---|---|---|---|
+| E1 move the crate 1 m (local) | **0.419×** (0.25×) | 0.005% | 22.0 ms | 16.5%, 10.3% |
+| E2 open the door (large) | 0.542× (1×) | 0.261% | 39.1 ms | 106.1%, 68.4% |
+| E3 delete the wall (large) | 0.633× (1×) | 0.282% | 45.1 ms | 130.4%, 80.3% |
+| E4 re-colour the bright light (local) | 0.002× | 0.292% | 6.4 ms | 20.9%, 0.3% |
+| E5 move the dim light 1.5 m (local) | 0.011× | 0.000% | 27.4 ms | 23.3%, 0.3% |
+| E6 add a light (large) | 0.145× | 0.011% | 35.0 ms | 68.4%, 1.7% |
+| E7 move the plant 1 m (local) | 0.066× | 0.015% | 88.2 ms | 1.5%, 1.2% |
+| E8 delete the curtain (local) | **0.358×** (0.25×) | 0.039% | 99.6 ms | 42.3%, 34.9% |
+| E9 re-colour the sun (local) | 0.001× | 0.047% | 49.8 ms | 14.8%, 0.0% |
+
+Criteria 1, 3 and 4 pass; 2 fails on E1 and E8. E8's worst frame stayed
+at 99.6 ms with the ceiling at 80 ms (98.9–102 ms under 90): a frame the
+ceiling does not control. In an earlier trace of E8, 30 frames doing the
+same work (31 pages re-baked, 2,511 texels, budget 2,526 units) took
+48.8–84.0 ms, so Sponza's worst frames are mostly its render time's
+spread (45–50 ms alone), not bake work.
+
+Criterion 2's miss is structural: E1 and E8 change bounce light across the
+view (above), and one pass over the view's pages is already 0.17× t_cold
+for E1. The lever left is propagating the change instead of re-gathering
+it (see "Why E1 sits at a third of a cold start").

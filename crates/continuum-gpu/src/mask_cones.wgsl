@@ -4314,7 +4314,12 @@ fn vc_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if (atomicLoad(&slot_stale[e.w]) != (LIT_MARK | (vc.counts.y & 0x0fffffffu))) {
         // This frame's `LIT_MARK`: baked against an absent lighting level
         // (M14 gate 4), missing until baked again.
-        atomicStore(&slot_stale[e.w], select(0u, 3u, kind == 2.0));
+        // A moved object's page re-baked after an edit (appended, and
+        // `vc.ledger.w` bit 30; M38 gate 2) shows its sky from before the
+        // move until that is re-baked, not the open sky's guess: Sponza's
+        // plant, moved 1 m, shone for its first frames.
+        let keeps_sky = p >= vc.jobs.y && (vc.ledger.w & 0x40000000u) != 0u;
+        atomicStore(&slot_stale[e.w], select(0u, 3u, kind == 2.0 && !keeps_sky));
     }
     let c = e.y & KEY_CHART_MASK;
     let mip = e.y >> KEY_MIP_SHIFT;
@@ -5046,9 +5051,15 @@ fn vc_bounce(@builtin(global_invocation_id) gid: vec3<u32>) {
     slot_info[3u * s + 1u].w = bitcast<u32>(charge);
     let threshold = bitcast<f32>(atomicLoad(&bounce_state[6])) * select(1.0, 0.01, drain);
     // While moving, only pages pixels read re-bake; the drain at rest takes
-    // the rest.
+    // the rest. An edit (a move after rest, word 9; M38 gate 2) lists every
+    // page past the threshold at once, those in view first: listed only at
+    // the drain, pages out of view were read with their light from before
+    // the edit by second-level samples in view gathered before them, never
+    // retried (the leak scene's door, opened, settled 0.4-1.1% from a
+    // fresh renderer, by the order pages were gathered).
     let visible = slot_used[s] + VISIBLE_WINDOW >= vc.counts.y;
-    let due = (charge > threshold && (drain || visible)) || (drain && (info.w & 4u) != 0u);
+    let edit = atomicLoad(&bounce_state[9]) != 0u;
+    let due = (charge > threshold && (drain || visible || edit)) || (drain && (info.w & 4u) != 0u);
     // Listed (bit 1) in the frame bits 8-31 hold; again if no re-bake came
     // within 16 frames.
     let since = (vc.counts.y - (info.w >> 8u)) & 0xffffffu;
@@ -7374,7 +7385,9 @@ fn vc_light_terms(exact: bool, f: ShownPage, point: vec3<f32>, normal: vec3<f32>
         e += sky;
         vc_sky_part = sky;
     } else {
-        // Unshadowed light from each light.
+        // Unshadowed light from each light (pixels shade with
+        // `guess_terms` instead; the error probes keep this, so for a pixel
+        // without a page they state this guess's error, M38 gate 2).
         for (var l = 0u; l < count; l++) {
             e += lights[l].radiance.xyz * unshadowed_rect(point, normal, lights[l]) * fog_light_transmit(point, lights[l]);
         }
@@ -7384,6 +7397,59 @@ fn vc_light_terms(exact: bool, f: ShownPage, point: vec3<f32>, normal: vec3<f32>
         vc_sky_part = sky_open(normal);
     }
     return array<vec3<f32>, 2>(e, spec);
+}
+
+// A pixel without a page at any mip (M38 gate 2): its irradiance guessed
+// by rays until a page arrives, one to each light's centre and four to the
+// sky, these reading the cache where they meet a surface for bounce light.
+// (Unshadowed until then: the floor the leak scene's crate stood on, its
+// pages not made until their requests came back, shone white for two
+// frames after the crate moved, 68% from the reference against 16% before
+// the move.)
+fn guess_terms(point: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    var e = vec3<f32>(0.0);
+    for (var l = 0u; l < arrayLength(&lights); l++) {
+        let open = unshadowed_rect(point, normal, lights[l]);
+        if (open > 0.0) {
+            e += lights[l].radiance.xyz * open * guess_light(point, lights[l]) * fog_light_transmit(point, lights[l]);
+        }
+    }
+    let around = guess_around(point, normal);
+    var sky = sky_open(normal);
+    if (vc.sky.y == 1u || environment_on()) { sky *= around.w; }
+    vc_sky_part = sky;
+    e += sky;
+    if (vc.indirect.y == 1u) { e += around.xyz; }
+    return e;
+}
+
+// A pixel without a page's guess (M38 gate 2): whether light `r`'s centre
+// is in sight of `point` (1 or 0).
+fn guess_light(point: vec3<f32>, r: LightRect) -> f32 {
+    let d = r.corner.xyz + 0.5 * (r.edge_u.xyz + r.edge_v.xyz) - point;
+    let dist = length(d);
+    if (dist <= 0.0) { return 1.0; }
+    let hit = shading_hit(point, d / dist);
+    return select(0.0, 1.0, hit.mesh == NONE || hit.distance >= 0.999 * dist);
+}
+
+// Four rays 45° from the normal, a quarter turn apart (cosine-weighted
+// strata): the irradiance from what the cache holds where they meet a
+// surface (xyz), and the share that escape to the sky (w).
+fn guess_around(point: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    let f = lobe_frame(normal);
+    var out = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let a = f32(k) * 1.5707963 + 0.7853982;
+        let d = normalize(normal + f[0] * cos(a) + f[1] * sin(a));
+        let hit = shading_hit(point, d);
+        if (hit.mesh == NONE) {
+            out.w += 0.25;
+        } else {
+            out += vec4<f32>(cached_radiance(point, d, hit, 1.0, false) * 0.7853982, 0.0);
+        }
+    }
+    return out;
 }
 
 // The error while flying, reported (M4 gate 13): a probe's exact shares
@@ -7605,6 +7671,7 @@ fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {
     let terms = vc_light_terms(false, f, point, normal, base, mat, dir);
     var e = terms[0];
     var spec = terms[1];
+    if (!f.found) { e = guess_terms(point, normal); }
     if (!f.found || f.guess) { vc_fell_back = true; }
     var bounce = vec3<f32>(0.0);
     // Bounce light from the world-space cells (M35), the pages' samples off.
@@ -8096,6 +8163,15 @@ fn reflected_light(p: vec3<f32>, refl: vec3<f32>, roughness: f32) -> vec3<f32> {
         let texels = 2.0 * a * f32(textureDimensions(base_color).x) / 6.2831853;
         return sky_seen_level(refl, log2(max(texels, 1.0)));
     }
+    return cached_radiance(p, refl, hit, roughness, true);
+}
+
+// The light leaving hit `hit` of a ray from `p` along `refl` toward it, as
+// the cache holds it, read at the mip of a lobe of `roughness`'s width;
+// with `ask` the pages it lacks asked for. (Asked for by the guess for
+// pixels without a page, they changed the pages a settled view holds: 0.9%
+// from the reference after the leak scene's wall went, M38 gate 2.)
+fn cached_radiance(p: vec3<f32>, refl: vec3<f32>, hit: Hit, roughness: f32, ask: bool) -> vec3<f32> {
     let q = p + refl * hit.distance;
     // The lobe's width there: about α radians.
     let footprint = hit.distance * max(roughness * roughness, 0.002);
@@ -8119,7 +8195,7 @@ fn reflected_light(p: vec3<f32>, refl: vec3<f32>, roughness: f32) -> vec3<f32> {
     // only when none was found until M38: after an edit invalidated the
     // wanted pages, coarser ones others held stood in for good, and
     // Sponza's glints settled 1.3-2.8% darker than a cold start's.)
-    if (slot != NONE && found > want) {
+    if (ask && slot != NONE && found > want) {
         vc_request(vc_page(hit.mesh, hc, uv, want).key, 1u | SECONDARY);
     }
     let hn = shading_normal(hit.mesh, hit.tri, q, -refl);
@@ -8127,14 +8203,14 @@ fn reflected_light(p: vec3<f32>, refl: vec3<f32>, roughness: f32) -> vec3<f32> {
     let count = arrayLength(&lights);
     var e = vec3<f32>(0.0);
     if (slot == NONE) {
-        vc_request(vc_page(hit.mesh, hc, uv, want).key, 1u | SECONDARY);
+        if (ask) { vc_request(vc_page(hit.mesh, hc, uv, want).key, 1u | SECONDARY); }
         for (var l = 0u; l < count; l++) {
             e += lights[l].radiance.xyz * unshadowed_rect(hp, hn, lights[l]);
         }
         e += sky_open(hn);
     } else {
         // A page seen in reflections is in use: kept, not evicted.
-        slot_used[slot] = vc.counts.y;
+        if (ask) { slot_used[slot] = vc.counts.y; }
         for (var l = 0u; l < count; l++) {
             var direct = vc_bilinear(slot, r, l);
             if (vc.sky.w == 1u && direct > 0.0) { direct *= unshadowed_rect(hp, hn, lights[l]); }

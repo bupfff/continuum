@@ -96,6 +96,9 @@ const APPEND_PAGES: u32 = 4096;
 const APPEND_JOBS: u32 = 1 << 21;
 /// The movers' re-bake takes at least this many pages a frame (M38).
 const REBAKE_PAGES: u32 = 8;
+/// An edit's frame (a move after rest, M38 gate 2) re-bakes the pages in
+/// view it leaves stale within this, at the re-bake's measured cost.
+const EDIT_FRAME_MS: f32 = 80.0;
 /// Jobs a frame's re-bake takes at least for its period to measure the
 /// re-bake's cost.
 const REBAKE_MEASURE: u32 = 4096;
@@ -256,6 +259,13 @@ pub struct CacheOptions {
     /// progresses (M22 gate 5): 0.25 by default; 0 holds frames to the
     /// budget and target, the bake at its floor until they fit.
     pub floor_overrun: f32,
+    /// An absolute ceiling on that overrun, in ms (M38 gate 2): frames may
+    /// take up to `floor_overrun` more than with the bake at its floor,
+    /// but no more than this unless the floor's own frames already do.
+    /// 80 by default (Sponza's frames, 50-80 ms with the bake at its floor
+    /// while an edit's work went on, reached 105 ms, and 99-102 ms under a
+    /// ceiling of 90: frames overshoot it by about 10 ms); 0: none.
+    pub frame_ceiling_ms: f32,
     /// Pages the pool holds. Each texel holds one channel per light, then
     /// the sky's, so the pool takes 81 × 4 bytes × channels per page: 340 MB
     /// at the default 2^19 pages with one light, 680 MB with three. Fewer
@@ -795,6 +805,7 @@ impl Default for CacheOptions {
             frame_target_ms: 14.0,
             frame_budget_ms: 11.0,
             floor_overrun: 0.25,
+            frame_ceiling_ms: 80.0,
             pages: 1 << 19,
             sky_spacing: 0.0,
             sky_sample_cost: 10,
@@ -1652,6 +1663,13 @@ pub(crate) struct VirtualCache {
     /// Pages were deferred when last counted (`slot_stale` 4): the stale
     /// pass runs until none are, moving or not.
     deferred: bool,
+    /// The last frame an object moved (M38 gate 2): counts read back from
+    /// frames before it do not clear `deferred`.
+    moved_at: u32,
+    /// This frame's move is an edit (after rest; M38 gate 2).
+    edit_now: bool,
+    /// Frames whose move was an edit, until read back (M38 gate 2).
+    edits: std::collections::BTreeSet<u32>,
     /// The sky's mean radiance (bounce light's weights).
     sky_mean: Vec3,
     /// Bounce light: this frame's samples (entry in `bake_list`, sample),
@@ -2415,6 +2433,9 @@ impl VirtualCache {
             poses: poses.to_vec(),
             lights_moved: false,
             deferred: false,
+            moved_at: 0,
+            edit_now: false,
+            edits: Default::default(),
             sky_mean: Vec3::ZERO,
             indirect_jobs: Vec::new(),
             retry: Default::default(),
@@ -3174,6 +3195,9 @@ impl VirtualCache {
                     // Diagnostics (`CONTINUUM_BOUNCE_FLAGS=charge_all`): a
                     // move charges every page in full.
                     bounce_flag("charge_all", false) as u32,
+                    // An edit (a move after rest, M38 gate 2): every page
+                    // past the threshold listed, in view or not.
+                    (!drain && self.edit_now && edit_flag("list")) as u32,
                 ];
                 queue.write_buffer(self.buffer(115), 24, bytemuck::cast_slice(&control));
             }
@@ -3225,8 +3249,10 @@ impl VirtualCache {
                 POSE_RING,
                 self.options.ledger_epsilon.to_bits(),
                 // The top bit tells whether a moving light moved (the
-                // ledger's re-bakes share the movers' limit, `movers.w`).
-                (lit as u32) << 31,
+                // ledger's re-bakes share the movers' limit, `movers.w`);
+                // the next, an edit's moved pages keep their sky until it
+                // is re-baked (M38 gate 2).
+                (lit as u32) << 31 | ((self.edit_now && edit_flag("sky")) as u32) << 30,
             ],
             indirect: [
                 self.indirect_jobs.len() as u32,
@@ -3331,6 +3357,7 @@ impl VirtualCache {
             ..Default::default()
         });
         self.moved.clear();
+        self.edit_now = false;
         [
             (updates.len() / 2) as u32,
             self.jobs.len() as u32,
@@ -3473,9 +3500,45 @@ impl VirtualCache {
         self.moved.push(v4(all.1, 0.0));
         self.moved.extend(entries);
         self.moved_count = moved.len() as u32;
+        // An edit (a move after rest, M38 gate 2): the pages in view it
+        // leaves stale are re-baked in its frame, up to `EDIT_FRAME_MS` at
+        // the re-bake's measured cost (halved, as the cap's), once measured
+        // (until then all of them took Sponza's first edit's frame to 104
+        // ms). Deferred instead, they showed light from before the edit
+        // until the stale pass reached them two frames later (877 of the
+        // leak scene's pages when its crate moved).
+        self.edit_now = !moved.is_empty() && self.moved_at + 1 < self.frame;
+        if self.edit_now {
+            self.edits.insert(self.frame);
+        }
+        if self.edit_now
+            && edit_flag("frame")
+            && let Some(cost) = self.rebake_cost
+            && self.quiet_period > 0.0
+            && self.rebake_cap > 0
+        {
+            let edit = (0.5 * (EDIT_FRAME_MS - self.quiet_period).max(0.0) / cost) as u32;
+            self.rebake_cap = self.rebake_cap.max(edit).min(self.append_jobs());
+        }
+        if !moved.is_empty() {
+            self.moved_at = self.frame;
+            // The frame after runs the stale pass too: the edit's deferred
+            // pages are counted only two frames later.
+            if edit_flag("after") {
+                self.deferred = true;
+            }
+        }
+        // A moved object's pages re-bake their sky once it rests; at once
+        // after an edit (M38 gate 2: shown with the open sky meanwhile,
+        // Sponza's moved plant was too bright for its first frames).
+        let settle = if self.edit_now && edit_flag("sky") {
+            1
+        } else {
+            SKY_SETTLE
+        };
         for &(slot, object) in &self.skies_planned {
             if moved.iter().any(|m| m.object == object) {
-                self.sky_due.insert(slot, self.frame + SKY_SETTLE);
+                self.sky_due.insert(slot, self.frame + settle);
             }
         }
     }
@@ -4094,11 +4157,33 @@ impl VirtualCache {
             }
         }
         let floor_known = self.floor_frame > 0 && self.floor_frame + FLOOR_FRESH >= self.frame;
+        // Frames an edit's re-bake lengthened (its frame, the next, and
+        // while deferred pages re-bake; M38 gate 2) shrink neither the
+        // budget nor its cap below the frame ceiling: the re-bake has its
+        // own cap, and after the leak scene's wall went the cap fell to its
+        // floor and took 60 frames to grow back. (Not past the ceiling:
+        // Sponza's frames reached 102 ms while its deferred pages drained.)
+        let ceiling_ms = if self.options.frame_ceiling_ms > 0.0 {
+            self.options.frame_ceiling_ms
+        } else {
+            f32::MAX
+        };
+        let edit_rebake = |period: f32| {
+            edit_flag("budget")
+                && (self.moved_at + 2 >= self.frame || self.deferred)
+                && period <= ceiling_ms
+        };
         let floor_period = self.floor_period;
         let overrun = self.options.floor_overrun.max(0.0);
+        let ceiling = self.options.frame_ceiling_ms;
         let limit = |l: f32| {
             if overrun > 0.0 && floor_known && floor_period > l {
-                (1.0 + overrun) * floor_period
+                let over = (1.0 + overrun) * floor_period;
+                if ceiling > 0.0 {
+                    over.min(ceiling.max(floor_period))
+                } else {
+                    over
+                }
             } else {
                 l
             }
@@ -4139,7 +4224,7 @@ impl VirtualCache {
             let gpu_bound =
                 self.waiting + std::mem::take(&mut self.caller_wait) > Duration::from_millis(1);
             let target = limit(target);
-            if gpu_bound && period > target {
+            if gpu_bound && period > target && !edit_rebake(period) {
                 self.budget *= target / period;
             } else if period < target {
                 // Faster the further below (at most a quarter a frame, M38:
@@ -4170,7 +4255,7 @@ impl VirtualCache {
         {
             let period = period.as_secs_f32() * 1e3;
             let budget_ms = limit(budget_ms);
-            if period > budget_ms {
+            if period > budget_ms && !edit_rebake(period) {
                 self.cap = (self.budget.min(self.cap) * budget_ms / period).max(floor);
             } else if period < 0.85 * budget_ms {
                 // Faster while the dial pushes.
@@ -4400,7 +4485,11 @@ impl VirtualCache {
         record.visible_pages = mover[2];
         record.missed = mover[3];
         record.deferred = mover[24];
-        if record.stale_pass {
+        // (Not from frames before the last move, M38 gate 2: the frame
+        // after an edit then skipped the stale pass, and the pages the edit
+        // deferred in view showed their light from before it for two
+        // frames.)
+        if record.stale_pass && frame >= self.moved_at {
             self.deferred = mover[24] > 0;
         }
         record.candidates = mover[4];
@@ -4660,6 +4749,9 @@ impl VirtualCache {
             self.drains.clear();
         }
         self.bounce_listed = bounce_listed;
+        // Listed in an edit's frame (M38 gate 2).
+        let edit = self.edits.contains(&frame);
+        self.edits.retain(|&f| f > frame);
         for entry in sky_listed {
             if entry & 0x4000_0000 != 0 && entry >> 31 == 0 {
                 continue;
@@ -4668,7 +4760,11 @@ impl VirtualCache {
             if trace_bakes() {
                 eprintln!("sky listed frame {frame} slot {slot} own {own}");
             }
-            let due = if own { frame + SKY_SETTLE } else { frame };
+            let due = if own && !(edit && edit_flag("sky")) {
+                frame + SKY_SETTLE
+            } else {
+                frame
+            };
             self.sky_due.insert(slot, due);
         }
         // Incomplete bounce samples: re-bake once the requested pages have
@@ -5780,6 +5876,16 @@ impl VirtualCache {
             1 + (b != a) as u32 + (c != b) as u32
         };
         axis(page[0], n[0]) * axis(page[1], n[1])
+    }
+}
+
+/// Development (M38 gate 2): `CONTINUUM_EDIT=frame,after,list,budget,sky` turns
+/// an edit's parts on (all by default; `none` for none).
+fn edit_flag(name: &str) -> bool {
+    static V: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match V.get_or_init(|| std::env::var("CONTINUUM_EDIT").ok()) {
+        None => true,
+        Some(flags) => flags.split(',').any(|f| f == name),
     }
 }
 
