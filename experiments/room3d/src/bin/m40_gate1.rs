@@ -24,13 +24,13 @@
 //!   turned (alternately along x and y, ±10° at random), its pitch
 //!   2 cm / (1 − 0.5^(1/K)) so the layers together block about half the
 //!   light whatever K is (300–420 bars).
-//! - **C, grazing:** 1,024 posts (10 cm square, 1 m tall) standing at
+//! - **C, grazing:** 256 posts (10 cm square, 1 m tall) standing at
 //!   random in the middle square, lit by the sun (0.5°) alone at 60°, 30°,
 //!   15° and 7.5° above the horizon, from across the view. Posts are in
 //!   view, the same at every elevation.
 //! - **D, invalidation:** A's 4,096 cubes; M of them (1, 64, 4,096) move
-//!   for 2 s (each along its own random direction at 0.5 m/s, turning
-//!   90° a second), then stop.
+//!   for 2 s (each along its own random horizontal direction at 0.5 m/s,
+//!   turning 90° a second), then stop.
 //!
 //! Measures. **t_cold**: from a fresh renderer's first frame, the frames'
 //! time until the image is within 1% of that point's reference (a fresh
