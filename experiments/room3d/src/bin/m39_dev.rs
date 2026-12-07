@@ -334,6 +334,22 @@ fn summarize(
         r.wait();
     }
     let log = r.cache_log();
+    let samples: Vec<String> = points
+        .iter()
+        .map(|&(at, _, _)| {
+            let s = &log[at - 1];
+            format!(
+                "{},{},{},{},{},{},{}",
+                s.indirect_samples,
+                s.indirect_incomplete,
+                s.pages_baked,
+                s.sky_rebaked,
+                s.rebaked_pages,
+                s.rebaked_texels,
+                s.deferred
+            )
+        })
+        .collect();
     let rows: Vec<(f64, f64, f64, u32, u32, f64)> = points
         .iter()
         .map(|&(at, actual, ms)| {
@@ -348,21 +364,62 @@ fn summarize(
             )
         })
         .collect();
-    let mut text = String::from("frame,estimate,bound,actual,spent,work_items,ms\n");
+    let mut text = String::from(
+        "frame,estimate,bound,actual,spent,work_items,ms,samples,incomplete,pages,sky,rebaked,rebaked_texels,deferred\n",
+    );
     for (k, r) in rows.iter().enumerate() {
         text += &format!(
-            "{},{:.5},{:.5},{:.5},{},{},{:.2}\n",
+            "{},{:.5},{:.5},{:.5},{},{},{:.2},{}\n",
             k + 1,
             r.0,
             r.1,
             r.2,
             r.3,
             r.4,
-            r.5
+            r.5,
+            samples[k]
         );
     }
     std::fs::write(csv, text).ok();
     let n = rows.len();
+    let restarts: Vec<usize> = points
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| log[p.0 - 1].restarted)
+        .map(|(k, _)| k + 1)
+        .collect();
+    let last = &log[points[n - 1].0 - 1];
+    println!(
+        "{name}: stop {:?} (pooled bound {:.2}%), restarted at {restarts:?}, work {:.2}M",
+        last.stop,
+        100.0 * last.stop_bound,
+        rows.iter().map(|r| r.3 as f64).sum::<f64>() / 1e6
+            + points
+                .iter()
+                .map(|p| log[p.0 - 1].rebaked_texels as f64)
+                .sum::<f64>()
+                / 1e6
+    );
+    if std::env::var_os("M39_LOGDUMP").is_some() {
+        for (k, p) in points.iter().enumerate().take(40) {
+            let s = &log[p.0 - 1];
+            println!(
+                "  {} frame {}: req {} resident {} evicted {} baked {} samples {} inc {} stale {} ledger {} stop {:?} restarted {}",
+                k + 1,
+                s.frame,
+                s.requests,
+                s.resident,
+                s.evicted,
+                s.pages_baked,
+                s.indirect_samples,
+                s.indirect_incomplete,
+                s.stale_pass,
+                s.ledger_pages,
+                s.stop,
+                s.restarted
+            );
+        }
+    }
     let last_work = rows.iter().rposition(|r| r.4 > 0).map_or(0, |k| k + 1);
     let total: f64 = rows.iter().map(|r| r.3 as f64).sum();
     let ms_total: f64 = rows.iter().map(|r| r.5).sum();
@@ -421,6 +478,13 @@ fn curves(
         error_probes: probes,
         error_paths: paths,
         error_block: SS,
+        // `M39_DIRECT=1`: M39 gate 3's direction; `M39_STOP=<eps>` gate
+        // 2's error stop.
+        error_direct: std::env::var_os("M39_DIRECT").is_some(),
+        error_stop: std::env::var("M39_STOP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
         ..Default::default()
     };
     let deep = |samples| Depth {
@@ -463,6 +527,22 @@ fn curves(
                 let before = state.clone();
                 step.edit.apply(&mut state);
                 state.name = names[k];
+                // `M39_RESTART=1`: also each state after an edit from cold
+                // (what evicting the whole cache at the edit would cost).
+                if std::env::var_os("M39_RESTART").is_some() {
+                    let mut fresh = state.renderer(size, options);
+                    let fview = target(&fresh, size);
+                    let reference = reference_with(&state, camera, &m39, Some(deep(8192)))?;
+                    let points = run_curve(&mut fresh, &fview, camera, &reference, frames);
+                    summarize(
+                        &format!("leak {} restarted", &step.label[..2]),
+                        &mut fresh,
+                        &fview,
+                        camera,
+                        &points,
+                        &m39.join(format!("curve_{}_restart.csv", names[k])),
+                    );
+                }
                 step.edit.make(&mut r, &before);
                 let reference = reference_with(&state, camera, &m39, Some(deep(8192)))?;
                 let points = run_curve(&mut r, &view, camera, &reference, frames);

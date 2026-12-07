@@ -141,6 +141,11 @@ const DIAL_PROBES: u32 = 512;
 const QUIET_FRAMES: usize = 8;
 /// The error stop's check (M39 gate 2): held frames whose probes pool.
 const STOP_FRAMES: u32 = 8;
+/// The most probe blocks a frame whose pages `error_direct` plans first.
+const HOT_BLOCKS: usize = 64;
+/// `error_direct` restarts the cache when the bound after an edit is more
+/// than this many times ε (M39 gate 3).
+const RESTART: f32 = 2.0;
 const PROBE_BYTES: u64 = 128;
 /// Flags a missing list's slot as a bounce sample's want (the shader's
 /// `BOUNCE_WANT`, M14 gate 8).
@@ -177,8 +182,8 @@ impl BounceQueue {
         self.levels.iter_mut().rev().find_map(|q| q.pop_front())
     }
 
-    fn is_empty(&self) -> bool {
-        self.levels.iter().all(|q| q.is_empty())
+    fn clear(&mut self) {
+        self.levels.iter_mut().for_each(|q| q.clear());
     }
 }
 
@@ -640,6 +645,20 @@ pub struct CacheOptions {
     /// sets it working again. Not with streamed lighting levels; with
     /// `error_target` untested.
     pub error_stop: f32,
+    /// The bound says where to work (M39 gate 3; off by default; with
+    /// `error_stop`), in three parts. Each frame the probes name the pages
+    /// their worst blocks show (the blocks with the largest squared
+    /// differences, until they carry half of the frame's total), and the
+    /// bake plans those pages' queued bounce work (the ledger's re-bakes,
+    /// retries due) before new pages, and new pages finer than one shown
+    /// coarse first among them. While pages' direct light is deferred, no
+    /// bounce re-gathers are planned (they would read the lagging light and
+    /// gather again). After an edit (a mover, a light, a pose), the report
+    /// of its second frame decides once: a bound above 2ε evicts every page
+    /// and the view bakes anew, coarse first (after the leak scene's large
+    /// edits the cache's queued work was 4–11M units against 0.06–1.7M for
+    /// a start from cold to reach 20%; `docs/results/m39-gate3.md`).
+    pub error_direct: bool,
     /// Experiments only: glossy reflection rays for materials (M10 gate 2;
     /// on by default).
     #[doc(hidden)]
@@ -740,6 +759,31 @@ fn probe_blocks(words: &[[f32; 32]], options: &CacheOptions) -> (Vec<f64>, Vec<f
     (d, s)
 }
 
+/// The probes' worst blocks (M39 gate 3): by squared difference, largest
+/// first, until they carry half of the positive total (at most
+/// `HOT_BLOCKS`); per surface sample of theirs, its page's slot and
+/// whether it showed the mip it wanted.
+fn hot_pages(words: &[[f32; 32]], d: &[f64], options: &CacheOptions) -> Vec<(u32, bool)> {
+    let per = (options.error_block.clamp(1, 8) as usize).pow(2);
+    let total: f64 = d.iter().filter(|&&x| x > 0.0).sum();
+    let mut order: Vec<usize> = (0..d.len()).filter(|&i| d[i] > 0.0).collect();
+    order.sort_by(|&x, &y| d[y].total_cmp(&d[x]));
+    let mut out = Vec::new();
+    let mut carried = 0.0;
+    for &i in order.iter().take(HOT_BLOCKS) {
+        if carried >= 0.5 * total {
+            break;
+        }
+        carried += d[i];
+        for q in words.iter().skip(i * per).take(per) {
+            if q[14] > 0.0 && q[9] >= 0.0 && (q[10] as u32) & 1 != 0 {
+                out.push((q[9] as u32, (q[10] as u32) & 4 != 0));
+            }
+        }
+    }
+    out
+}
+
 impl Default for CacheOptions {
     fn default() -> Self {
         CacheOptions {
@@ -807,6 +851,7 @@ impl Default for CacheOptions {
             error_target: 0.0,
             error_frame_ms: 50.0,
             error_stop: 0.0,
+            error_direct: false,
             glossy_rays: true,
             hardware_shading: true,
             self_spacing: 0.01,
@@ -955,6 +1000,10 @@ pub struct CacheStats {
     pub dial: f32,
     /// The error stop (M39 gate 2) as the frame was planned.
     pub stop: ErrorStop,
+    /// `error_direct` (M39 gate 3) evicted every page as the frame was
+    /// planned: an edit's light had gone further from ε than a start from
+    /// cold.
+    pub restarted: bool,
     /// With the error stop: the last check's pooled estimate of the held
     /// image's relative RMSE (as `error_estimate`; 0 before any check).
     pub stop_estimate: f32,
@@ -1625,6 +1674,11 @@ pub(crate) struct VirtualCache {
     /// charge again each frame and starve the rest), and the set of them.
     bounce_queue: BounceQueue,
     bounce_queued: std::collections::HashSet<u32>,
+    /// The pages the probes' worst blocks showed (`error_direct`, M39 gate
+    /// 3), from the latest frame read back: their slots, and the keys of
+    /// those shown coarser than wanted.
+    hot: Vec<u32>,
+    hot_coarse: std::collections::HashSet<[u32; 3]>,
     /// Pages baked for bounce samples' hits (secondary requests), with their
     /// keys: kept resident while any page's bounce samples wait for their
     /// hits. Bounce samples complete only when every hit finds a page at
@@ -1681,6 +1735,10 @@ pub(crate) struct VirtualCache {
     stop_changed: u32,
     stop_wait: u32,
     touched: bool,
+    /// `error_direct`'s restart (M39 gate 3): the frame planned at the
+    /// last edit, until its report decides; whether this frame restarted.
+    edit_at: Option<u32>,
+    restarted: bool,
     stop_d: Vec<f64>,
     stop_s: Vec<f64>,
     stop_frames: u32,
@@ -2365,6 +2423,8 @@ impl VirtualCache {
             retrying: Default::default(),
             bounce_queue: Default::default(),
             bounce_queued: Default::default(),
+            hot: Vec::new(),
+            hot_coarse: Default::default(),
             pinned: Default::default(),
             lighting: lit_cells.is_some(),
             lit_cells,
@@ -2402,6 +2462,8 @@ impl VirtualCache {
             },
             stop_since: 0,
             stop_changed: 0,
+            edit_at: None,
+            restarted: false,
             stop_wait: 0,
             touched: false,
             stop_d: Vec::new(),
@@ -2703,7 +2765,7 @@ impl VirtualCache {
             && !self.lagging
             && !self.deferred
             && self.retry.is_empty()
-            && self.bounce_queue.is_empty()
+            && self.bounce_queued.is_empty()
             && self.sky_due.is_empty()
             && self.lit_waiting.is_empty()
     }
@@ -2735,10 +2797,35 @@ impl VirtualCache {
         // A change since the last frame planned, the camera's, or deforming
         // objects' lighting catching up: working again; reports on frames
         // before it no longer count.
-        if std::mem::take(&mut self.touched) || self.view_frame == frame || self.lagging {
+        let touched = std::mem::take(&mut self.touched);
+        if touched && self.options.error_direct {
+            self.edit_at = Some(frame);
+        }
+        if touched || self.view_frame == frame || self.lagging {
             self.stop = ErrorStop::Working;
             self.stop_changed = frame;
             return;
+        }
+        // `error_direct`'s restart (M39 gate 3): the report of the second
+        // frame after an edit (the first that shows the edit's own
+        // re-bakes) decides once. A bound above `RESTART` ε: the cache's
+        // light is further from ε than a start from cold would be within a
+        // few frames (the leak scene's large edits re-gathered 4-11M units
+        // before their error fell within 20%, a start from cold 0.06-1.7M),
+        // so every page is evicted and the view bakes anew, coarse first.
+        if let Some(at) = self.edit_at
+            && self.latest >= at + 2
+        {
+            self.edit_at = None;
+            let report = self
+                .log
+                .get((at + 1) as usize)
+                .filter(|s| s.frame == at + 2);
+            if direct_flag("restart")
+                && report.is_some_and(|s| s.probed && s.error_bound > RESTART * eps)
+            {
+                self.restart();
+            }
         }
         match self.stop {
             ErrorStop::Off | ErrorStop::Working => {
@@ -2777,7 +2864,7 @@ impl VirtualCache {
     /// Whether any bake waits in a queue (M39 gate 2).
     fn work_pending(&self) -> bool {
         !self.retry.is_empty()
-            || !self.bounce_queue.is_empty()
+            || !self.bounce_queued.is_empty()
             || !self.sky_due.is_empty()
             || !self.hit_pending.is_empty()
             || !self.lit_waiting.is_empty()
@@ -2786,6 +2873,25 @@ impl VirtualCache {
             || self.bounce_dirty
             || self.overflowed.is_some()
             || self.lagging
+    }
+
+    /// Evicts every page and drops the work queued for them
+    /// (`error_direct`'s restart, M39 gate 3).
+    fn restart(&mut self) {
+        let slots: Vec<u32> = self.map.values().map(|&(slot, _)| slot).collect();
+        self.evict_invalid(&slots, self.frame);
+        self.retry.clear();
+        self.retrying.clear();
+        self.bounce_queue.clear();
+        self.bounce_queued.clear();
+        self.hit_pending.clear();
+        self.hit_pending_keys.clear();
+        self.pinned.clear();
+        self.sky_due.clear();
+        self.hot.clear();
+        self.hot_coarse.clear();
+        self.deferred = false;
+        self.restarted = true;
     }
 
     /// Whether slot `slot`'s page as shown in frame `frame` may still
@@ -3184,6 +3290,13 @@ impl VirtualCache {
             ],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        // A restart (`error_direct`): the evicted slots' marks go too, or
+        // the stale pass re-bakes the deferred ones and bounce samples
+        // count them as lagging.
+        if self.restarted {
+            let zeros = vec![0u8; self.options.pages as usize * 4];
+            queue.write_buffer(self.buffer(62), 0, &zeros);
+        }
         for e in &self.bake_list {
             self.slot_baked[e[3] as usize] = self.frame;
         }
@@ -3193,6 +3306,7 @@ impl VirtualCache {
             lagging: self.lagging,
             dial: self.dial,
             stop: self.stop,
+            restarted: std::mem::take(&mut self.restarted),
             stop_estimate: self.stop_result.0,
             stop_bound: self.stop_result.1,
             stop_probes: self.stop_result.2,
@@ -4452,6 +4566,51 @@ impl VirtualCache {
                     }
                 }
             }
+            if self.options.error_direct
+                || std::env::var("CONTINUUM_TRACE_PATHS").as_deref() == Ok("3")
+            {
+                self.hot.clear();
+                self.hot_coarse.clear();
+                for (slot, at_want) in hot_pages(&probe_words, &d, &self.options) {
+                    let k = self.slot_key[slot as usize];
+                    if k[0] == EMPTY {
+                        continue;
+                    }
+                    if !at_want {
+                        self.hot_coarse.insert(k);
+                    }
+                    self.hot.push(slot);
+                }
+                self.hot.sort_unstable();
+                self.hot.dedup();
+                // Diagnostics: `CONTINUUM_TRACE_PATHS=3` prints where the
+                // worst blocks' pages' work waits (M39 gate 3).
+                if std::env::var("CONTINUUM_TRACE_PATHS").as_deref() == Ok("3") {
+                    let queued = self
+                        .hot
+                        .iter()
+                        .filter(|s| self.bounce_queued.contains(s))
+                        .count();
+                    let retrying = self
+                        .hot
+                        .iter()
+                        .filter(|s| self.retrying.contains(s))
+                        .count();
+                    let ready = self
+                        .retry
+                        .iter()
+                        .filter(|r| r.1 <= frame && self.hot.binary_search(&r.0).is_ok())
+                        .count();
+                    let queue: usize = self.bounce_queue.levels.iter().map(|q| q.len()).sum();
+                    eprintln!(
+                        "hot frame {frame}: pages {} coarse {} | ledger {queued} retrying {retrying} (due {ready}) | queues: ledger {queue} retry {} hits {}",
+                        self.hot.len(),
+                        self.hot_coarse.len(),
+                        self.retry.len(),
+                        self.hit_pending.len()
+                    );
+                }
+            }
             let (e, b) = probe_error(&d, &s);
             record.error_estimate = e;
             record.error_bound = b;
@@ -4830,7 +4989,7 @@ impl VirtualCache {
     /// (see `pinned`), at most a quarter of the pool, the latest first;
     /// releases them once none wait.
     fn refresh_pinned(&mut self) {
-        if self.retry.is_empty() && self.bounce_queue.is_empty() && self.hit_pending.is_empty() {
+        if self.retry.is_empty() && self.bounce_queued.is_empty() && self.hit_pending.is_empty() {
             self.pinned.clear();
             return;
         }
@@ -5161,17 +5320,33 @@ impl VirtualCache {
         }
         // Each page costs at least one texel: no more than `budget` can fit.
         let budget = (self.budget as u32).max(PAGE_TEXELS);
+        // `error_direct` (M39 gate 3): pages finer than those the probes'
+        // worst blocks showed coarse go first.
+        let direct = self.options.error_direct && !self.hot_coarse.is_empty();
+        let hot = |k: &[u32; 3]| direct && self.under_hot(*k);
+        let mut order: Vec<(bool, u32, [u32; 3])> =
+            order.into_iter().map(|(p, k)| (!hot(&k), p, k)).collect();
         if order.len() > budget as usize {
             order.select_nth_unstable(budget as usize);
             order.truncate(budget as usize);
         }
         order.sort_unstable();
+        let order: Vec<(u32, [u32; 3])> = order.into_iter().map(|(_, p, k)| (p, k)).collect();
+        // Then their pages' queued bounce work.
+        let bounce = INDIRECT_SAMPLES * self.options.indirect_sample_cost;
+        // While direct light lags (deferred pages), bounce samples would
+        // read it and come back incomplete: they wait.
+        let hold = self.options.error_direct && direct_flag("hold") && self.deferred;
+        if self.options.error_direct && direct_flag("hot") && self.options.indirect && !hold {
+            self.plan_hot(budget, bounce);
+        }
         // Skies to re-bake alone (for movers, and pages planned with the sky
         // later), once due: up to half the budget before new pages, so a
         // moving view cannot starve them (M9 gate 5), and then whatever new
         // pages leave.
         self.plan_due_skies(budget / 2);
         let mut evicted_now = false;
+        let mut lit_reserved = 0u32;
         // The sky later (M5 gate 9; with movers, M9 gate 5): not with moving
         // lights, whose ledger re-bakes would clear the sky's guess, nor with
         // bounce light, whose samples keep the coarser pages they find, so a
@@ -5181,7 +5356,6 @@ impl VirtualCache {
             && self.moving == 0
             && !self.options.indirect
             && !self.sky_now;
-        let mut lit_reserved = 0u32;
         let order_len = order.len();
         for (n, (priority, k)) in order.into_iter().enumerate() {
             let spent_before = self.spent;
@@ -5206,9 +5380,6 @@ impl VirtualCache {
         }
         // Then skies to re-bake alone with what is left.
         self.plan_due_skies(budget);
-        // Bounce samples of pages that met missing hits, once due, within
-        // what is left of the budget.
-        let bounce = INDIRECT_SAMPLES * self.options.indirect_sample_cost;
         // The ledger's re-bakes (M22), in the order listed: in a frame
         // something moved, within their share of the budget.
         let moving = self.last_motion + 1 >= self.frame;
@@ -5218,12 +5389,17 @@ impl VirtualCache {
             u32::MAX
         };
         while self.options.indirect
+            && !hold
             && share >= bounce
             && self.spent + bounce <= budget
             && self.bake_list.len() < budget as usize
             && let Some(slot) = self.bounce_queue.pop()
         {
-            self.bounce_queued.remove(&slot);
+            // Planned already (`error_direct`'s hot pages): its entry stays
+            // behind.
+            if !self.bounce_queued.remove(&slot) {
+                continue;
+            }
             let k = self.slot_key[slot as usize];
             if k[0] == EMPTY {
                 continue;
@@ -5244,7 +5420,9 @@ impl VirtualCache {
         // but ahead of the backlog they took the whole budget, cheap pages
         // retrying every frame, and the hits never baked (the viewer's
         // field, two bounces, 2026-11-27).
-        self.plan_retries(budget, bounce, false);
+        if !hold {
+            self.plan_retries(budget, bounce, false);
+        }
         // Then the pages bounce rays' hits asked for, oldest first, with
         // what is left.
         while let Some(&(k, priority, _)) = self.hit_pending.front() {
@@ -5264,7 +5442,9 @@ impl VirtualCache {
             self.hit_pending.pop_front();
             self.hit_pending_keys.remove(&k);
         }
-        self.plan_retries(budget, bounce, true);
+        if !hold {
+            self.plan_retries(budget, bounce, true);
+        }
         if trace_jobs() {
             eprintln!(
                 "jobs frame {}: budget {:.0}, spent {}, pages {}, jobs {}",
@@ -5274,6 +5454,77 @@ impl VirtualCache {
                 self.bake_list.len(),
                 self.jobs.len()
             );
+        }
+    }
+
+    /// Whether page `k` lies under (is finer than) a page the probes' worst
+    /// blocks showed coarser than they wanted (`error_direct`).
+    fn under_hot(&self, k: [u32; 3]) -> bool {
+        let (m, c, mip, page) = unpack(k);
+        (1..=8).any(|up| {
+            let p = [page[0] >> up, page[1] >> up];
+            self.hot_coarse
+                .contains(&[m, c | (mip + up) << 24, p[0] | p[1] << 16])
+        })
+    }
+
+    /// Plans the queued bounce work of the pages the probes' worst blocks
+    /// showed (`error_direct`, M39 gate 3), within `budget` (each about
+    /// `bounce`): their ledger re-bakes, then their retries due (as
+    /// `plan_retries` takes them, without the timeout).
+    fn plan_hot(&mut self, budget: u32, bounce: u32) {
+        let hot = std::mem::take(&mut self.hot);
+        let room = |v: &Self| v.spent + bounce <= budget && v.bake_list.len() < budget as usize;
+        for &slot in &hot {
+            if !room(self) {
+                break;
+            }
+            if !self.bounce_queued.remove(&slot) {
+                continue;
+            }
+            let k = self.slot_key[slot as usize];
+            if k[0] == EMPTY {
+                continue;
+            }
+            if !self.lighting_ready(k) {
+                self.schedule_retry(slot, self.frame + INDIRECT_RETRY, 0);
+                continue;
+            }
+            self.plan_bounce_rebake(slot, k);
+        }
+        if self.bounce_queued.is_empty() {
+            self.bounce_queue.clear();
+        }
+        let pending = self.hit_pending.front().map(|h| h.2);
+        let frame = self.frame;
+        let mut left = (budget.saturating_sub(self.spent) / bounce.max(1)) as usize;
+        let mut taken = Vec::new();
+        if left > 0 && hot.iter().any(|s| self.retrying.contains(s)) {
+            self.retry.retain(|&(slot, due, wait)| {
+                let take = left > 0
+                    && due <= frame
+                    && (wait == 0 || pending.is_none_or(|p| p > wait))
+                    && hot.binary_search(&slot).is_ok();
+                if take {
+                    left -= 1;
+                    taken.push((slot, wait));
+                }
+                !take
+            });
+        }
+        for (slot, wait) in taken {
+            let k = self.slot_key[slot as usize];
+            if k[0] == EMPTY {
+                self.retrying.remove(&slot);
+                continue;
+            }
+            if !room(self) || !self.lighting_ready(k) {
+                self.retry
+                    .push_back((slot, self.frame + INDIRECT_RETRY, wait));
+                continue;
+            }
+            self.retrying.remove(&slot);
+            self.plan_bounce_rebake(slot, k);
         }
     }
 
@@ -5529,6 +5780,16 @@ impl VirtualCache {
             1 + (b != a) as u32 + (c != b) as u32
         };
         axis(page[0], n[0]) * axis(page[1], n[1])
+    }
+}
+
+/// Diagnostics (M39 gate 3's development): `CONTINUUM_DIRECT=hot,hold,restart`
+/// picks `error_direct`'s parts (all by default).
+fn direct_flag(name: &str) -> bool {
+    static V: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match V.get_or_init(|| std::env::var("CONTINUUM_DIRECT").ok()) {
+        None => true,
+        Some(flags) => flags.split(',').any(|f| f == name),
     }
 }
 

@@ -383,3 +383,119 @@ budget, left at different frames on different runs: frame ~100 in one,
 ~520 in another); after 700 frames the estimate there is 7.5% (bound
 8.9%). So criterion 4's ε for the field was set from the wrong
 configuration's settled error: a miss in the stub, not a tuning matter.
+
+# Gate 3's development: where to work (`error_direct`)
+
+Tools: `m39_dev`'s `M39_CURVE=1` with `M39_DIRECT=1` (the mechanism),
+`M39_STOP=<ε>` (gate 2's stop), `M39_RESTART=1` (each post-edit state also
+from cold), `M39_LOGDUMP=1` (per-frame queue counts); `CONTINUUM_DIRECT=
+hot,hold,restart` picks the parts; `CONTINUUM_TRACE_PATHS=3` prints where
+the worst blocks' pages' work waits. One run each; the leak session only
+(gate 2's B saved least there). Outputs in the session's scratchpad (not
+kept); the numbers below are copied from them.
+
+## The stub's mechanism moved little
+
+The stub's `error_direct` (the probes' worst blocks name their pages;
+those pages' queued bounce work, and the finer pages under those shown
+coarse, planned first; nothing added):
+
+| | Work to actual ≤ 20%, of A's total (A / direct) | to ≤ 10% |
+|---|---|---|
+| E2 (settled 16.9%) | 0.69 / 0.69 | — |
+| E3 (settled 7.5%) | 0.74 / 0.79 | 0.90 / 0.90 |
+
+Early frames improved (E2 at frame 6: 45% against 57%; E3 frames 7–25:
+30% against 36%), the work to ε did not. What the trace showed:
+
+- The worst blocks' pages (60–110 a frame) mostly sat in the **retry
+  queue** (bounce samples that came back incomplete; 40–110 due a frame,
+  the queue 15–24K pages) or the **ledger's** (10–15K). Taking 100 of
+  them first, out of ~1,670 pages re-gathered a frame, changes little.
+- **~95% of bounce samples gathered after E2 or E3 came back
+  incomplete** (frames 3–24 of E2: 14.5K of 15K a frame), until a round
+  had passed over every page; then all complete at once (E2 frame 25).
+  Incomplete samples still improve the image (E2 fell from 29% to 17.4%
+  during them), but each is gathered again.
+- Why incomplete: (E2, E3) the edit's **deferred direct light**: 3,645
+  and 10,405 pages, re-baked by the stale pass at 740 pages (119,880
+  texels) a frame for 5 and 14 frames, during which every gather that
+  reads them is short; then one round for the one-bounce plane, one for
+  the second (M38's two levels). (E3) **new pages**: 514 a frame for 16
+  frames (the wall's far side), every one's samples incomplete because
+  the pages their hits asked for are planned after new pages.
+
+## Variants (simulated stop: the first frame whose one-frame bound ≤ ε)
+
+Summed work of E2 at 20%, E3 at 20% and 10% over A's (gate 3's criterion
+2's cases; gate 2's B measured 0.94 where this simulation gives 0.85, so
+the simulation is optimistic by about 0.1):
+
+| Variant | Large edits | E2 20% | E3 20% | E3 10% |
+|---|---|---|---|---|
+| none (gate 2's B) | 0.85 | 0.73 | 0.83 | 0.92 |
+| bounce waits while direct light is deferred (*hold*) | 0.71 | 0.51 | 0.72 | 0.79 |
+| hold + worst pages first (*hot*) | 0.68 | 0.51 | 0.65 | 0.79 |
+| hot + hold + hits' pages before new pages | 0.71 | 0.64 | 0.64 | 0.81 |
+| hot + hold, every positive block (not half) | 0.65 | 0.46 | 0.60 | 0.79 |
+| hot + hold + new pages bare until hits baked | 0.81 | 0.60 | 0.84 | 0.89 |
+
+The settled images were unchanged (E2 17.0%, E3 7.46–7.66%). Hold is a
+real saving (the gathers it skips are gathered again anyway); the others
+are within the noise or worse. None leaves a margin under 0.7 once the
+simulation's optimism is counted.
+
+## A start from cold beats the cache after a large edit
+
+Each post-edit state rendered by a new renderer (`M39_RESTART=1`), against
+the cache's own path from the state before (A):
+
+| Event | Work to ≤ 20% (A / cold) | to ≤ 10% | A's total |
+|---|---|---|---|
+| E1 (move the crate) | 0.65M / 0.04M | 1.01M / 0.15M | 5.11M |
+| E2 (open the door) | 3.95M / 1.74M | unreachable | 5.39M |
+| E3 (delete the wall) | 8.90M / 0.06M | 10.34M / 0.20M | 11.27M |
+
+A start from cold bakes coarse pages first, a few hundred covering the
+view, whose fresh light (incomplete bounce and all) is within 10–15% of
+settled in 5–10 frames; the cache instead re-gathers every page it holds
+at its wanted mip, in rounds. So the stale cache can be worse than none.
+
+**The restart** (`error_direct`'s third part): the report of the second
+frame after an edit (the first that shows the edit's own re-bakes; the
+two before show a broken image, E1's 158% error) decides once, and a
+bound above 2ε evicts every page. E1's report there is 12.8% (no restart
+at 20% or 10%); E2's 105% and E3's 71% restart. The first version left
+the evicted slots' deferred marks on the GPU, so the stale pass kept
+re-baking evicted slots for 10 frames and bounce stayed held (E3 stuck at
+21%); the restart now clears `slot_stale` too.
+
+With gate 2's stop (one run each, the session's states each from B's
+stop before):
+
+| Case | Work (B0, the stop alone) | Work (B) | B's actual at the stop |
+|---|---|---|---|
+| E1 at 20% / 10% | 0.53M / 0.89M | 0.52M / 0.89M | 11.9% / 8.0% |
+| E2 at 20% | 5.49M | 5.60M (restarted at frame 5) | 17.2% |
+| E2 at 10% | unmet, 6.28M | unmet, 6.09M (restarted) | — |
+| E3 at 20% | 10.63M | 2.80M (restarted) | 18.2% |
+| E3 at 10% | 10.17M | 4.70M (restarted) | 9.8% |
+
+E2 at 20% gains nothing: its ε is 1.18× its settled error, which a start
+from cold also reaches only near the end (1.74M from cold, and B's E2
+starts from E1's early stop with 3,300 pages resident). The large edits
+sum to 13.1M against A's 27.9M (0.47).
+
+**Observed, not this gate's:** after every edit the first two frames show
+a broken image (E1 158% error, E2 103%, E3 62–67%); the edit's own
+re-bake lands at the third. An editor would see it as a flash.
+
+## Gather cost, split (`gather_cost`, before the stub)
+
+Re-gathering every resident page in place on the leak scene at 1280×720:
+6.46 µs a sample in full, 5.15 µs with the shading of hits skipped, 4.23
+µs with the loop's rays skipped too. So a sample's 384 rays cost ~0.9 µs
+and shading their hits ~1.3 µs, and the rest (job setup, the hemicube's
+reduction, the writes) ~4.2 µs. Caching hit records to skip the rays on
+a second round would save at most 1.2× (1.5× if their shading were
+skipped too), so it was not pursued; the fixed part is the lever.
