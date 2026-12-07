@@ -1943,6 +1943,25 @@ Synthesis:
 
 ## 3.6 Where we stand (updated 2026-11-15, fourteenth session, after M15 G1)
 
+**Since M15, in brief (2026-12-06, after M39 G3).** The rest of this
+section is as of M15; details live in `docs/results/`.
+- **Phase 1 (the basics):** bounce light on by default (two bounces and
+  the rest estimated: the closed room 46.6% → 5.8% from Cycles),
+  characters (skins, morphs, deforming meshes), Sponza 30.4% → 20.7%,
+  the seven-scene scorecard (`basics-scorecard.md`).
+- **Bounce cells (M35–M37):** every bounce from world-space cells,
+  opt-in (`bounce_cells`): clay Sponza 34% → 9.9%, the room 5.8% → 2.2%;
+  parked on frame cost and settling.
+- **The direction since 2026-12-04 (§3.9):** prove the architecture for
+  editor lighting and simulation. P1 (M38 G1) failed: edits settle in
+  0.001–0.7× a cold start, but local ones spread through bounce light.
+  P2 (M39) done: each frame's error against every bounce with a 95% bound
+  (G1, held 24 of 25 against Cycles); a bake that stops at ε (G2: 0 of 13
+  stops above ε, failed only on a met frame's cost at 1280×720); and
+  `error_direct` (G3 passed): after an edit whose bound is over 2ε the
+  cache starts over, which after the leak scene's large edits took 0.44×
+  the baseline's work (the stop alone 0.95×).
+
 Against the goal in §1, honestly:
 
 - **Proven in test scenes.**
@@ -2347,7 +2366,7 @@ environments are a fine niche).
 | Visibility's worst case (dense, thin, grazing, overlapping) | Cones capped at 4,096 visits after 13 ms (M5 G14); foliage (M32) | No sweep of cost against density or overlap |
 | Invalidation under change (movers, lights, doors, destruction, several bounces) | Rigid movers exact (0.84% of pages a frame); moving lights on a lattice (M9 G6); free re-colouring | Doors, deletion, bounce under motion (cells static only); worst case per edit |
 | Convergence after a change | Time to accuracy in the scorecard (E2) | Per edit |
-| A defensible error model | A 95% bound per frame from probes, every bounce (M39 G1: held in 24 of 25 checks against Cycles, 0.87–1.21×) | Reflections and the shown surface not probed; it stops the work (M39 G2: 0 of 13 stops above ε, work 0.43–0.60×) but does not yet say where to bake; no propagation across bounces |
+| A defensible error model | A 95% bound per frame from probes, every bounce (M39 G1: held in 24 of 25 checks against Cycles, 0.87–1.21×); it stops the work (G2: 0 of 13 stops above ε, work 0.43–0.60×) and decides to start over after a large edit (G3: large edits 0.44×) | Reflections and the shown surface not probed; ε near the settled error saves little (E2 0.94×); a restart drops the whole cache, not the edited region |
 | Streaming with off-screen influence | Certified (M14 G5–G7: 36,864 rocks, shadows within a 12 m margin) | Mostly done |
 | GPU execution on NVIDIA hardware | None | `docs/BENCHMARK.md`, needs funds |
 | Novelty against prior work | §9; cells cite Binder 2019, SHaRC, Ward | Add: neural radiance caching (Müller 2021), DDGI at scale (Majercik 2021), light field probes (2017), incremental instant radiosity (Laine 2007), neural visibility cache (JCGT 2025) |
@@ -2393,28 +2412,26 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-06, after M39 gate 2; v0.3.2 + M35–M39).**
+**Start here (updated 2026-12-06, after M39 gate 3; v0.3.2 + M35–M39).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
-  (§3.9). P1 (M38 G1) failed: E1 and E8 spread through bounce light. P2:
-  M39 G1 **passed** (each frame's error against every bounce, by paths
-  from 512 probes; `error_paths` 64); M39 G2 **failed on criterion 4
-  only**: `error_stop` ε stops the bake once the held image's pooled
-  bound is under ε. Against Cycles, 0 of 13 met stops were above ε, the
-  work was 0.43× and 0.60× a baseline's, and every unreachable ε was said.
-  The field and textured Sponza never met at 1280×720, where the per-pixel
-  error exceeds the 4×4-averaged one that set ε.
-- **Next:** (1) M39 G3: bake where the probes find error (E2 and E3
-  saved nothing), with criterion 4's ε per configuration
-  (`m39-gate2.md`'s levers); (2) M38 G2's levers (propagate light changes,
-  a 100 ms frame ceiling); (3) P3, the stress suite.
-- **Pitfalls:** probe pixels follow the frame counter, so identical runs
-  draw the same probes (a rehearsal's draw repeats in the gate). Set a
-  criterion's ε in the configuration it runs (resolution, block). One
-  frame's bound is heavy-tailed: pool held frames. The field's default
-  budget can sit on the same 47 pages for hundreds of frames. `cargo fmt
-  --all` (twice), clippy, `smoke` after shader changes; a GPU hang logs
-  the user out.
+  (§3.9). P1 (M38 G1) failed: edits local in geometry spread through
+  bounce light. P2 (M39) done: G1 each frame's error against every bounce
+  (bound held 24 of 25 against Cycles); G2 `error_stop` stops the bake at
+  ε (0 of 13 stops above ε; failed only on a met frame's cost); G3
+  **passed**: `error_direct` restarts the cache when the bound two frames
+  after an edit is over 2ε (large edits 0.44× the baseline's work, the
+  stop alone 0.95×).
+- **Next:** (1) P1 again (M38 G2): the two broken frames after every edit
+  (60–160% error until the edit's re-bake lands), a restart of the edited
+  region only, M38's levers (one round for two bounces, a 100 ms frame
+  ceiling); (2) P3, the stress suite; (3) P4, the cost per stage.
+- **Pitfalls:** probe pixels follow the frame counter, yet runs differ
+  (E3 at 10%: 3.9M units in the gate, 8.1M in the rehearsal). Set ε in
+  the configuration it runs. Pool held frames: one frame's bound is
+  heavy-tailed. Evicting pages must clear the GPU's `slot_stale` marks.
+  `cargo fmt --all` (twice), clippy, `smoke` after shader changes; a GPU
+  hang logs the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.

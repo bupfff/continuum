@@ -222,6 +222,8 @@ Selected numbers (1280×720, Apple M4, release builds):
 | Thin glass against Cycles | 5.08% (drawn opaque 85%, as alpha blending 14%); 1.22× the frame | M16 G2 |
 | A large light's soft shadow on a small object | 0.43% from Cycles in the penumbra (34.60% when coarse texels' rays all aimed at four points of the light) | M26 G1 |
 | Sponza (3 million triangles) against Cycles | 20.73%, rough reflections weighing where light comes from (23.94% before; 30.43% at the start of phase 1) | M27 G2 |
+| Each frame's error against every bounce, with a 95% bound | the bound held in 24 of 25 checks against Cycles at 64 bounces, the estimate 0.87–1.21× the actual; 1.84 ms a frame at most | M39 G1 |
+| Stopping at an error you ask for | 0 of 13 stops above it against Cycles; 0.26× and 0.43× the work of settling, summed over cold starts and edits; a deleted wall 0.29–0.34× by starting over instead of re-gathering | M39 G2, G3 |
 
 ### How it compares
 
@@ -399,6 +401,12 @@ App::new()
 - **glTF 2.0** import and export, with cameras, lights and animations.
 - **Bevy 0.20 plugin:** a camera's view rendered by Continuum, with
   entities moving its objects.
+- **A stated error** (experimental): each frame's error against the
+  scene's lighting with every bounce, with a 95% bound (`error_probes`,
+  `error_paths`; held in 24 of 25 checks against Cycles); a bake that
+  stops once that bound is under an error you ask for (`error_stop`), and
+  after an edit starts over when the cached light is worse than none
+  (`error_direct`).
 - **Viewer:** fly through the showcase, the boulder field, 36,864 unique
   rocks streamed beyond memory (`--scene rocks`, C flies), or your own
   file, with a panel for its settings (bounce light from cells,
@@ -447,7 +455,18 @@ App::new()
 
 ## Where it is going
 
-The aim is to be excellent at three things: **scale, detail and
+**Since December 2026** the work proves the architecture for two uses
+([DESIGN §3.9](docs/DESIGN.md)): **lighting in editors without baking**
+(an edit's cost following the change) and **simulation and synthetic
+data** (reproducible frames with a stated error). So far an editing
+benchmark (M38: nine edits settle in 0.001–0.7× a cold start's time,
+but a moved crate's change spreads through bounce light past its bar), each frame's error against
+every bounce with a 95% bound (M39 G1), a bake that stops at an error you
+ask for (G2), and after a large edit a fresh start where the cached light
+is worse than none (G3). Compatibility work and the showcase scene are
+paused meanwhile.
+
+The longer aim is to be excellent at three things: **scale, detail and
 lighting**, in huge, extremely detailed worlds where detail follows the
 screen (zoom in and it resolves further; what you cannot see costs
 nothing). The work runs in three phases:

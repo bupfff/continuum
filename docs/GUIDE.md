@@ -569,6 +569,17 @@ For a window, see `apps/viewer`, which flies through a file with
     you render: an error per pixel at one-pixel blocks runs higher and
     noisier than the same image's averaged 4×4, and glossy scenes'
     reflections are not probed.
+  - `cache_options.error_direct` (experimental, M39; off by default; with
+    `error_stop`) also says where to work. The pages the probes find
+    worst have their queued bounce work done first; bounce light waits
+    while an edit's direct light is still being re-baked; and if, two
+    frames after an edit (a mover, a light, a pose), the bound is over
+    twice the target, the cache starts over from the view, coarse first,
+    instead of re-gathering light it holds. After the leak scene's large
+    edits that took 0.44× the work of a baseline and 0.29–0.34× after a
+    deleted wall, every stop within its target against Cycles
+    (`docs/results/m39-gate3.md`). The restart drops everything the cache
+    held, so a view far from the edit bakes again too.
   - `cache_options.bounce_cells` (experimental, M35–M36; off by default)
     takes bounce light from world-space cells instead of the pages' samples
     (DESIGN §3.4b): every bounce, by rays at each cell's hits, each cell
