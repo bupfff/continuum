@@ -54,15 +54,23 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
   re-bakes exactly what a move can change (M9 gate 1), within the time
   the frame allows (M38): pages in view past it keep their light a few
   frames, deferred, and those out of view re-bake once nothing moves.
-  After an edit the image comes within 1% of a fresh renderer's in
-  0.001–0.12× of a cold start's time for most edits (moving a plant or a
-  light, adding one, recolouring), 0.34–0.70× where the change spreads
-  through bounce light (a crate moved in a room lit by bounce light, a
-  door opened, a wall or curtain deleted; M38 gate 1). With a sky, experimental: sky light near
-  movers stays within ε of a re-bake, but nearly every page in view
-  re-bakes its sky while objects move, about 4× the frame time in a dense
-  field (M9 gate 3). Movers' own pages show a guessed sky (as fallback)
-  until about 30 frames after they move. glTF node animations play this
+  After an edit (a move after the scene rested) the image comes within 1%
+  of a fresh renderer's in 0.001–0.12× of a cold start's time for most
+  edits (moving a plant or a light, adding one, recolouring), 0.32–0.61×
+  where the change spreads through bounce light (a crate moved in a room
+  lit by bounce light, a door opened, a wall or curtain deleted), and
+  settles within 0.3% of it (M38 gate 2). No frame after an edit is
+  further from the settled image than the one before it: pixels with no
+  page yet are lit by a few rays (one to each light, four for sky and
+  bounce) until their pages land. The edit's frame and those after it may
+  run past the frame budget while the edit's work lasts, up to
+  `CacheOptions::frame_ceiling_ms` (80 ms by default). With a sky,
+  experimental: sky light near movers stays within ε of a re-bake, but
+  nearly every page in view re-bakes its sky while objects move, about 4×
+  the frame time in a dense field (M9 gate 3). Movers' own pages show a
+  guessed sky (as fallback) until about 30 frames after they move; after
+  an edit they keep their sky from before the move until it re-bakes, at
+  once. glTF node animations play this
   way: `Imported::animations` lists the instances an animation moves
   (`Animations::instances`, for `movable`) and their transforms at a time
   (`Animations::pose`, for `set_transform`). Translation and rotation

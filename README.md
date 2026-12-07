@@ -459,8 +459,9 @@ App::new()
 ([DESIGN §3.9](docs/DESIGN.md)): **lighting in editors without baking**
 (an edit's cost following the change) and **simulation and synthetic
 data** (reproducible frames with a stated error). So far an editing
-benchmark (M38: nine edits settle in 0.001–0.7× a cold start's time,
-but a moved crate's change spreads through bounce light past its bar), each frame's error against
+benchmark (M38: nine edits settle exactly in 0.001–0.61× a cold start's
+time, with no frame worse than the one before the edit; a moved crate's
+change spreads through bounce light past its bar, parked), each frame's error against
 every bounce with a 95% bound (M39 G1), a bake that stops at an error you
 ask for (G2), and after a large edit a fresh start where the cached light
 is worse than none (G3). Compatibility work and the showcase scene are

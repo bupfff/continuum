@@ -1943,7 +1943,7 @@ Synthesis:
 
 ## 3.6 Where we stand (updated 2026-11-15, fourteenth session, after M15 G1)
 
-**Since M15, in brief (2026-12-06, after M39 G3).** The rest of this
+**Since M15, in brief (2026-12-07, after M38 G2).** The rest of this
 section is as of M15; details live in `docs/results/`.
 - **Phase 1 (the basics):** bounce light on by default (two bounces and
   the rest estimated: the closed room 46.6% → 5.8% from Cycles),
@@ -1953,8 +1953,11 @@ section is as of M15; details live in `docs/results/`.
   opt-in (`bounce_cells`): clay Sponza 34% → 9.9%, the room 5.8% → 2.2%;
   parked on frame cost and settling.
 - **The direction since 2026-12-04 (§3.9):** prove the architecture for
-  editor lighting and simulation. P1 (M38 G1) failed: edits settle in
-  0.001–0.7× a cold start, but local ones spread through bounce light.
+  editor lighting and simulation. P1 (M38) parked after G2: nine edits
+  settle exactly (within 0.29%), in 0.001–0.61× a cold start, with every
+  frame under 100 ms and none worse than the image before the edit; but
+  two local edits spread through bounce light and take 0.32× and 0.41×
+  against 0.25×, in both gates.
   P2 (M39) done: each frame's error against every bounce with a 95% bound
   (G1, held 24 of 25 against Cycles); a bake that stops at ε (G2: 0 of 13
   stops above ε, failed only on a met frame's cost at 1280×720); and
@@ -2381,6 +2384,9 @@ conversation):
   Cycles). Baselines: the same edit with the cache cleared, and a baking
   time for the same scene (Cycles' bake at matched quality). The aim:
   "correct lighting within N ms of any edit, against minutes of baking".
+  *Parked 2026-12-07 after M38 G2* (`m38-gate2.md`): exact, interactive
+  and without broken frames, but edits that spread through bounce light
+  miss the local bar (levers in §3.8).
 - **P2, an error model with bounce light** (use 2; experiment 5). The
   probes' bound extended to bounce light; estimated against actual error
   (against Cycles) across scenes, motion and edits; then the bound drives
@@ -2412,26 +2418,26 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-06, after M39 gate 3; v0.3.2 + M35–M39).**
+**Start here (updated 2026-12-07, after M38 gate 2; v0.3.2 + M35–M39).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
-  (§3.9). P1 (M38 G1) failed: edits local in geometry spread through
-  bounce light. P2 (M39) done: G1 each frame's error against every bounce
-  (bound held 24 of 25 against Cycles); G2 `error_stop` stops the bake at
-  ε (0 of 13 stops above ε; failed only on a met frame's cost); G3
-  **passed**: `error_direct` restarts the cache when the bound two frames
-  after an edit is over 2ε (large edits 0.44× the baseline's work, the
-  stop alone 0.95×).
-- **Next:** (1) P1 again (M38 G2): the two broken frames after every edit
-  (60–160% error until the edit's re-bake lands), a restart of the edited
-  region only, M38's levers (one round for two bounces, a 100 ms frame
-  ceiling); (2) P3, the stress suite; (3) P4, the cost per stage.
-- **Pitfalls:** probe pixels follow the frame counter, yet runs differ
-  (E3 at 10%: 3.9M units in the gate, 8.1M in the rehearsal). Set ε in
-  the configuration it runs. Pool held frames: one frame's bound is
-  heavy-tailed. Evicting pages must clear the GPU's `slot_stale` marks.
-  `cargo fmt --all` (twice), clippy, `smoke` after shader changes; a GPU
-  hang logs the user out.
+  (§3.9). P1 (M38) parked after G2: nine edits settle exactly (within
+  0.29%), every frame under 100 ms and none worse than the image before
+  the edit (pixels without a page guessed by rays), but E1 and E8, local
+  in geometry and broad in bounce light, take 0.32× and 0.41× a cold start
+  against 0.25× (twice). P2 (M39) done: the bound with every bounce,
+  `error_stop`, `error_direct`.
+- **Next:** (1) P3, the stress suite; (2) P4, the cost per stage; (3) P1's
+  levers if taken up again: propagate a change in light instead of
+  gathering it again (incremental radiosity: Chen 1990, Drettakis and
+  Sillion 1997; not checked here), retry second-bounce samples only where
+  a hit's light changed, restart only the edited region.
+- **Pitfalls:** Sponza's frames vary 49–84 ms at the same bake work; E8's
+  worst, 95 ms, sits 5 ms under the bar (`frame_ceiling_ms`, 80). Probe
+  pixels follow the frame counter, yet runs differ: set ε in the
+  configuration it runs. Evicting pages must clear the GPU's `slot_stale`
+  marks. `cargo fmt --all` (twice), clippy, `smoke` after shader changes;
+  a GPU hang logs the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.
