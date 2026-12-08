@@ -4539,20 +4539,30 @@ const MOVED_DEFORMS: u32 = 0x80000000u;
 // as loaded (`page_bounds`), not posed (M43): the stale pass passed over
 // pages on a posed character whose texels a pose had carried out of their
 // box (BrainStem after one moving frame: 1.5% of its settled image stale,
-// its own shadows from before the pose). Moved this frame, such a page
-// takes its object's box now instead, which holds its texels.
+// its own shadows from before the pose). Listed among the posed boxes
+// (moved this frame; under `deforming_boxes` every deforming object, M47:
+// a character standing where it walked to had another mover's shadow
+// passed over), such a page takes its object's box now instead, which
+// holds its texels.
 fn stale_page_box(m: u32, page: Box3) -> Box3 {
     let lights_n = vc.sky.z;
     if (vc.movers.x == 0u || moved[2u * lights_n].w == 0.0) { return page; }
-    let first = 2u * lights_n + 2u;
-    let stride = 4u + 4u * lights_n;
-    for (var k = 0u; k < vc.movers.x; k++) {
-        let e = first + k * stride;
-        if (bitcast<u32>(moved[e].w) == m && (bitcast<u32>(moved[e + 2u].w) & MOVED_DEFORMS) != 0u) {
-            return pad_apex(moved_box(e + 2u));
+    let count = bitcast<u32>(moved[2u * lights_n + 1u].w);
+    let first = 2u * lights_n + 2u + vc.movers.x * (4u + 4u * lights_n);
+    for (var k = 0u; k < count; k++) {
+        let e = first + 2u * k;
+        if (bitcast<u32>(moved[e].w) == m) {
+            return pad_apex(moved_box(e));
         }
     }
     return page;
+}
+
+// The box the bounce ledger tests object `m`'s page with: as the stale
+// pass's under `deforming_boxes` (M47), else its loaded box (M38–M46).
+fn bounce_page_box(m: u32, page: Box3) -> Box3 {
+    if (vc.movers.x == 0u || moved[2u * vc.sky.z].w != 2.0) { return page; }
+    return stale_page_box(m, page);
 }
 
 // Whether a cone toward light `l` from anywhere in box `p` (of the page in
@@ -5107,7 +5117,7 @@ fn vc_bounce(@builtin(global_invocation_id) gid: vec3<u32>) {
         let m = info.x;
         let lo = bitcast<vec3<f32>>(slot_info[3u * s + 1u].xyz);
         let hi = bitcast<vec3<f32>>(slot_info[3u * s + 2u].xyz);
-        let page = world_box(m, lo, hi);
+        let page = bounce_page_box(m, world_box(m, lo, hi));
         let lights_n = vc.sky.z;
         let first = 2u * lights_n + 2u;
         let stride = 4u + 4u * lights_n;

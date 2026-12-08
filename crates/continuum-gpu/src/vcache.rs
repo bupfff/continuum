@@ -718,6 +718,15 @@ pub struct CacheOptions {
     /// Sponza settled again more than a minute after its walk (asking for
     /// 5,000–16,000 pages a frame), against 22 s.
     pub reflection_cones: bool,
+    /// Deforming objects' pages tested with the object's posed box
+    /// whenever anything moves (M47): their pages keep the boxes of the
+    /// geometry as loaded, and a character posed away from there (walked
+    /// off and standing) had another mover's shadow passed over (Fox
+    /// carried 4 radii, a plate's shadow stopped on it: 189 of its pages
+    /// kept their light, 2.3% of the image off). On by default; off, only
+    /// in frames the object itself moves, and the bounce ledger always
+    /// with the loaded boxes (M43–M46).
+    pub deforming_boxes: bool,
     /// Experiments only: glossy reflection rays for materials (M10 gate 2;
     /// on by default).
     #[doc(hidden)]
@@ -918,6 +927,7 @@ impl Default for CacheOptions {
             error_direct: false,
             glossy_rays: true,
             reflection_cones: true,
+            deforming_boxes: true,
             hardware_shading: true,
             self_spacing: 0.01,
             sky_later: true,
@@ -2216,7 +2226,7 @@ impl VirtualCache {
                 60,
                 empty(
                     "moved",
-                    (2 * lights as u64 + 2 + movers as u64 * (4 + 4 * lights as u64)) * 16,
+                    (2 * lights as u64 + 2 + movers as u64 * (6 + 4 * lights as u64)) * 16,
                     copy_dst,
                 ),
             ),
@@ -3517,15 +3527,21 @@ impl VirtualCache {
     /// pages are passed over with a few box tests.
     ///
     /// Layout (vec4s): per light its union's lo and hi; the moved boxes'
-    /// union's lo (w: 1 if a mover deforms) and hi; then per object: old lo
-    /// (with the object's index as bits in w), old hi (with a stable index
-    /// among movers as bits in w, for the sky ledger), new lo (with the
-    /// lights its own pages re-bake for, and the top bit if it deforms),
-    /// new hi (with its slice), and per light the old and new shadow
-    /// regions' lo and hi.
+    /// union's lo (w: 0 without posed boxes, 1 with those of the deforming
+    /// movers, 2 with every deforming object's, M47) and hi (w: how many
+    /// posed boxes, as bits); then per object: old lo (with the object's
+    /// index as bits in w), old hi (with a stable index among movers as
+    /// bits in w, for the sky ledger), new lo (with the lights its own
+    /// pages re-bake for, and the top bit if it deforms), new hi (with its
+    /// slice), and per light the old and new shadow regions' lo and hi;
+    /// then the posed boxes: lo (with the object's index as bits in w) and
+    /// hi. `posed`: every deforming object's index and box now (relative
+    /// to the origin); under [`CacheOptions::deforming_boxes`] all are
+    /// listed, else only the deforming movers' new boxes.
     pub(crate) fn set_moved(
         &mut self,
         moved: &[Moved],
+        posed: &[(u32, (Vec3, Vec3))],
         lights: &[(Vec3, Vec3)],
         scene: (Vec3, Vec3),
     ) {
@@ -3591,11 +3607,30 @@ impl VirtualCache {
             self.moved.push(v4(u.0, 0.0));
             self.moved.push(v4(u.1, 0.0));
         }
-        // The union's w: 1 if a mover deforms (M43).
-        let deforms = moved.iter().any(|m| m.deforms);
-        self.moved.push(v4(all.0, if deforms { 1.0 } else { 0.0 }));
-        self.moved.push(v4(all.1, 0.0));
+        // The posed boxes the stale pass tests deforming objects' pages
+        // with (M43; every deforming object's under `deforming_boxes`, M47).
+        let boxes: Vec<(u32, (Vec3, Vec3))> = if self.options.deforming_boxes {
+            posed.to_vec()
+        } else {
+            moved
+                .iter()
+                .filter(|m| m.deforms)
+                .map(|m| (m.object, m.new))
+                .collect()
+        };
+        let kind = match (boxes.is_empty(), self.options.deforming_boxes) {
+            (true, _) => 0.0,
+            (false, false) => 1.0,
+            (false, true) => 2.0,
+        };
+        self.moved.push(v4(all.0, kind));
+        self.moved
+            .push(v4(all.1, f32::from_bits(boxes.len() as u32)));
         self.moved.extend(entries);
+        for (object, (lo, hi)) in boxes {
+            self.moved.push(v4(lo, f32::from_bits(object)));
+            self.moved.push(v4(hi, 0.0));
+        }
         self.moved_count = moved.len() as u32;
         // An edit (a move after rest, M38 gate 2): the pages in view it
         // leaves stale are re-baked in its frame, up to `EDIT_FRAME_MS` at

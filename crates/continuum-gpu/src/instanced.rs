@@ -1737,7 +1737,15 @@ impl InstancedRenderer {
             }
             let pad = 1e-3 * lo.abs().max(hi.abs()).max_element().max(1.0);
             let scene = (lo - Vec3::splat(pad), hi + Vec3::splat(pad));
-            cache.state.set_moved(&moved, &movers.light_boxes, scene);
+            // Every deforming object's box now (M47: one standing still
+            // keeps its pages' boxes as loaded).
+            let posed: Vec<(u32, (Vec3, Vec3))> = (0..movers.placements.len())
+                .filter(|&k| movers.deforming[k])
+                .map(|k| (movers.tree.objects[k], movers.bounds[k]))
+                .collect();
+            cache
+                .state
+                .set_moved(&moved, &posed, &movers.light_boxes, scene);
             movers.scene_box = Some(scene);
         }
     }
