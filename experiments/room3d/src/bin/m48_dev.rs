@@ -34,7 +34,10 @@ fn main() {
     // `PAIR=n`: the gate's frames measure in the scorecard's `name` (A
     // `own_skies` off, B on), `speed_pair_passes` n times with the motion
     // played once each, B/A per pass (the rehearsal's spread).
-    if let Some(n) = std::env::var("PAIR").ok().and_then(|v| v.parse::<usize>().ok()) {
+    if let Some(n) = std::env::var("PAIR")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
         let scene = std::env::var("SCENE").unwrap_or_else(|_| name.into());
         for (case_name, build) in cases(&assets) {
             if case_name != scene {
@@ -44,8 +47,7 @@ fn main() {
                 let mut a = build();
                 a.own_skies = Some(false);
                 let b = build();
-                let [fa, fb] =
-                    speed_pair_passes(&a, &b, std::time::Instant::now(), 60.0, 1);
+                let [fa, fb] = speed_pair_passes(&a, &b, std::time::Instant::now(), 60.0, 1);
                 println!(
                     "pair {k}: moving median A {:.2} B {:.2} ({:.3}x), p99 {:.3}x; settled {:.3}x",
                     fa.motion.0,

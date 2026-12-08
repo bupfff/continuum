@@ -3483,8 +3483,8 @@ const EMPTY_KEY: u32 = 0xffffffffu;
 // with any texel re-baked; 7 unused. Moving lights' ledger: 8 pages with
 // texels re-baked, 9 texel jobs, 10 pages marked invalid, 11 pages read in
 // the frame before, 12 of those with mixed texels, 13 of those passed whole
-// (no mixed texel, within the guard), 14 texel jobs the ledger asked for
-// (its budget's count); 15 bounce samples incomplete. Movers under a sky
+// (no mixed texel, within the guard); 14 deferred pages read in the frame
+// before (M49); 15 bounce samples incomplete. Movers under a sky
 // (M9 gate 3): 7 slots listed for a sky re-bake (`sky_list`), 16 pages
 // read in the frame before that sky charges touched, 17 pages the sky
 // ledger marked invalid.
@@ -4610,6 +4610,28 @@ fn defer_slot(s: u32) {
     }
 }
 
+// Coarse first (M49): 1 if the page some mips coarser (indirect.z bits 5-7)
+// over deferred page `key`'s centre is resident and fresh; 0 if not (then
+// asked for: a start from cold climbs from the coarsest page, a round each
+// `refine_levels`); 2 if there is none (`key` re-baked as before).
+fn coarser_ready(key: vec3<u32>) -> u32 {
+    let m = key.x;
+    let c = key.y & KEY_CHART_MASK;
+    let mip = key.y >> KEY_MIP_SHIFT;
+    let levels = (vc.indirect.z >> 5u) & 7u;
+    let top = vc_top_mip(c, m);
+    if (levels == 0u || mip >= top) { return 2u; }
+    let n = vec2<f32>(vc_grid(c, m, mip));
+    let page = vec2<f32>(f32(key.z & 0xffffu), f32(key.z >> 16u));
+    let uv = min((page * f32(PAGE) + vec2<f32>(0.5 * f32(PAGE) + 0.5)) / n, vec2<f32>(1.0));
+    let to = min(mip + levels, top);
+    let k = vc_page(m, c, uv, to).key;
+    let slot = vc_find(k);
+    if (slot != NONE && atomicLoad(&slot_stale[slot]) == 0u) { return 1u; }
+    vc_request(k, 32u - (to - mip));
+    return 0u;
+}
+
 // A moved object's page out of view (M48, `CacheOptions::own_skies`,
 // indirect.z bit 3; true if handled). Hidden with its sky still the guess
 // (3: re-baked in view in an earlier frame of the move), it is marked
@@ -5269,6 +5291,27 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (!visible && !lag_only(page)) {
             mark_invalid(s);
             return;
+        }
+        if (visible) {
+            atomicAdd(&mover_stats[14], 1u);
+            // At rest, more of the view deferred than
+            // `CacheOptions::deferred_restart`'s share (indirect.z bit 4,
+            // M49): coarse first. Replaced by its page some mips coarser
+            // once that one is baked (marked invalid, its pixels show that
+            // one and ask for their own again); until then shown, that one
+            // asked for. (Re-baked at its fine level, each page showed its
+            // light from before until its turn: 0.57 s to within 1% after 64
+            // of 4,096 cubes stopped, a start from cold 0.20 s. Dropped at
+            // once, most of the view showed unshadowed light for two
+            // frames.)
+            if ((vc.indirect.z & 16u) != 0u) {
+                let ready = coarser_ready(info.xyz);
+                if (ready == 1u) {
+                    mark_invalid(s);
+                    return;
+                }
+                if (ready == 0u) { return; }
+            }
         }
         // Its sky every frame, as any page's (M43): the whole re-bake below
         // takes its lights alone, so a sky changed while it waited stayed

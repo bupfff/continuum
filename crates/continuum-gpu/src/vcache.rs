@@ -102,6 +102,10 @@ const REBAKE_PAGES: u32 = 8;
 /// An edit's frame (a move after rest, M38 gate 2) re-bakes the pages in
 /// view it leaves stale within this, at the re-bake's measured cost.
 const EDIT_FRAME_MS: f32 = 80.0;
+/// Frames after a drop of deferred pages (`CacheOptions::deferred_restart`,
+/// M49) that re-bake as an edit's: the budget and its cap shrink no lower
+/// than the frame ceiling allows.
+const RESTART_FRAMES: u32 = 32;
 /// Jobs a frame's re-bake takes at least for its period to measure the
 /// re-bake's cost.
 const REBAKE_MEASURE: u32 = 4096;
@@ -736,6 +740,16 @@ pub struct CacheOptions {
     /// skies re-baked, and after a jump 11 with the sky from before. On by
     /// default.
     pub own_skies: bool,
+    /// At rest, when the pages in view deferred by a move (shown with their
+    /// light from before it until re-baked whole) exceed this share of the
+    /// pages in view, they go coarse first: each is replaced by its page
+    /// two mips coarser once that one is baked, and pixels then ask for
+    /// their own pages again, as in a start from cold (M49). Half by
+    /// default ("most of the view"; one cube stopped left 26% deferred, its
+    /// image 0.5% off); above 1, never (M38–M48: after 64 of 4,096 cubes
+    /// stopped, 5,791 pages in view re-baked at their fine level, 0.57 s to
+    /// within 1% against a cold start's 0.20 s; M40 gate 1's D).
+    pub deferred_restart: f32,
     /// Experiments only: glossy reflection rays for materials (M10 gate 2;
     /// on by default).
     #[doc(hidden)]
@@ -938,6 +952,7 @@ impl Default for CacheOptions {
             reflection_cones: true,
             deforming_boxes: true,
             own_skies: true,
+            deferred_restart: 0.5,
             hardware_shading: true,
             self_spacing: 0.01,
             sky_later: true,
@@ -1138,6 +1153,12 @@ pub struct CacheStats {
     /// out of a full frame or waiting since: shown with their light until
     /// re-baked whole (their lighting may lag, M12 gate 2).
     pub deferred: u32,
+    /// Of those, pages in view (counted when something moved or pages wait
+    /// deferred).
+    pub deferred_in_view: u32,
+    /// Whether the pages in view deferred went coarse first this frame
+    /// (`CacheOptions::deferred_restart`, M49).
+    pub dropped: bool,
     /// Whether the frame ran the stale pass (diagnostics).
     #[doc(hidden)]
     pub stale_pass: bool,
@@ -1760,6 +1781,14 @@ pub(crate) struct VirtualCache {
     /// The last frame an object moved (M38 gate 2): counts read back from
     /// frames before it do not clear `deferred`.
     moved_at: u32,
+    /// The latest stale pass's pages in view: deferred, and all
+    /// (`CacheOptions::deferred_restart`, M49).
+    deferred_view: (u32, u32),
+    /// Whether the deferred pages in view were dropped since the last move.
+    dropped_since: bool,
+    /// The frame they were last dropped in (the cost model fits frames
+    /// from it on).
+    dropped_at: u32,
     /// This frame's move is an edit (after rest; M38 gate 2).
     edit_now: bool,
     /// Frames whose move was an edit, until read back (M38 gate 2).
@@ -2536,6 +2565,9 @@ impl VirtualCache {
             fallback_share: None,
             pixels: 0,
             moved_at: 0,
+            deferred_view: (0, 0),
+            dropped_since: false,
+            dropped_at: 0,
             edit_now: false,
             edits: Default::default(),
             sky_mean: Vec3::ZERO,
@@ -3284,6 +3316,31 @@ impl VirtualCache {
         // every eighth still frame, a drain until one lists nothing.
         self.bounce_pass = None;
         let held = self.held();
+        // `deferred_restart` (M49): at rest, once after a move, when the
+        // pages in view deferred are more than the share of those in view
+        // (the latest stale pass's counts), they go coarse first for
+        // `RESTART_FRAMES`: each is replaced by its page two mips coarser
+        // once that one is baked.
+        let start = {
+            let share = deferred_restart(self.options.deferred_restart);
+            let (deferred, seen) = self.deferred_view;
+            moved == 0
+                && !held
+                && self.deferred
+                && !self.dropped_since
+                && share <= 1.0
+                && seen > 0
+                && deferred as f32 > share * seen as f32
+        };
+        if start {
+            self.dropped_since = true;
+            self.dropped_at = self.frame;
+        }
+        let drop_now = moved == 0
+            && !held
+            && self.dropped_since
+            && self.dropped_at > 0
+            && self.frame < self.dropped_at + RESTART_FRAMES;
         if self.bounce_ledger && !held {
             if moved > 0 {
                 self.bounce_pass = Some(false);
@@ -3364,11 +3421,15 @@ impl VirtualCache {
                 self.options.indirect as u32,
                 // Bit 1: pixels without a page guessed by rays (M45); bit
                 // 2: reflections' ray cones (M46); bit 3: moved objects'
-                // pages out of view, their skies (M48).
+                // pages out of view, their skies (M48); bit 4: the pages in
+                // view deferred go coarse first, bits 5-7: replaced by
+                // their pages that many mips coarser once baked (M49).
                 !self.options.glossy_rays as u32
                     | (self.guess_now() as u32) << 1
                     | (self.options.reflection_cones as u32) << 2
-                    | (self.options.own_skies as u32) << 3,
+                    | (self.options.own_skies as u32) << 3
+                    | (drop_now as u32) << 4
+                    | if drop_now { restart_levels() << 5 } else { 0 },
                 if self.hardware_edges {
                     if self.options.edge_samples == 2 { 3 } else { 2 }
                 } else {
@@ -3446,6 +3507,7 @@ impl VirtualCache {
             dial: self.dial,
             stop: self.stop,
             restarted: std::mem::take(&mut self.restarted),
+            dropped: drop_now,
             stop_estimate: self.stop_result.0,
             stop_bound: self.stop_result.1,
             stop_probes: self.stop_result.2,
@@ -3669,6 +3731,7 @@ impl VirtualCache {
         }
         if !moved.is_empty() {
             self.moved_at = self.frame;
+            self.dropped_since = false;
             // The frame after runs the stale pass too: the edit's deferred
             // pages are counted only two frames later.
             if edit_flag("after") {
@@ -4349,9 +4412,14 @@ impl VirtualCache {
         } else {
             f32::MAX
         };
+        // (And the frames after a drop of deferred pages, M49: their
+        // replacements re-bake as an edit's pages do; the cap fell to its
+        // floor while they did and grew back 5% a frame, 1 s to within 1%
+        // after 4,096 cubes stopped.)
+        let restarting = self.dropped_at > 0 && self.dropped_at + RESTART_FRAMES >= self.frame;
         let edit_rebake = |period: f32| {
             edit_flag("budget")
-                && (self.moved_at + 2 >= self.frame || self.deferred)
+                && (self.moved_at + 2 >= self.frame || self.deferred || restarting)
                 && period <= ceiling_ms
         };
         let floor_period = self.floor_period;
@@ -4679,6 +4747,10 @@ impl VirtualCache {
         record.visible_pages = mover[2];
         record.missed = mover[3];
         record.deferred = mover[24];
+        record.deferred_in_view = mover[14];
+        if record.stale_pass {
+            self.deferred_view = (mover[14], mover[2]);
+        }
         // (Not from frames before the last move, M38 gate 2: the frame
         // after an edit then skipped the stale pass, and the pages the edit
         // deferred in view showed their light from before it for two
@@ -6098,6 +6170,36 @@ fn edit_flag(name: &str) -> bool {
         None => true,
         Some(flags) => flags.split(',').any(|f| f == name),
     }
+}
+
+/// `CacheOptions::deferred_restart`, or in development
+/// `CONTINUUM_DEFERRED_RESTART` (M49).
+fn deferred_restart(option: f32) -> f32 {
+    static V: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        std::env::var("CONTINUUM_DEFERRED_RESTART")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    })
+    .unwrap_or(option)
+}
+
+/// Mips coarser than a deferred page the page that replaces it in a
+/// restart (M49; development: `CONTINUUM_RESTART_LEVELS`). Two: one fewer
+/// than `refine_levels`' default, so its pixels ask for their own a round
+/// later. (Of 1–3 on M40's D, the one setting tried: 1, 64 and 4,096
+/// cubes stopped reached within 1% in 0.12, 0.57 and 0.40× a cold start's
+/// time; three left 4,096's view 1.28% off until its fine pages re-baked,
+/// 3.0×.)
+fn restart_levels() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("CONTINUUM_RESTART_LEVELS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2)
+            .clamp(1, 7)
+    })
 }
 
 /// Diagnostics (M39 gate 3's development): `CONTINUUM_DIRECT=hot,hold,restart`

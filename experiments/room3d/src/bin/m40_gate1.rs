@@ -217,7 +217,7 @@ fn trace(
         for (k, (ms, e)) in times.iter().zip(&errors).enumerate() {
             let s = log.get(from + k).copied().unwrap_or_default();
             eprintln!(
-                "    {:4} {:6.2} ms {:7.3}% | baked {} texels {} rebaked {} deferred {} | budget {} spent {} | gpu bake {:.1} render {:.1}",
+                "    {:4} {:6.2} ms {:7.3}% | baked {} texels {} rebaked {} deferred {} in view {} of {}{} | budget {} cap {}{} spent {} | gpu bake {:.1} render {:.1}",
                 k + 1,
                 ms * 1e3,
                 e * 100.0,
@@ -225,7 +225,12 @@ fn trace(
                 s.texels_baked,
                 s.rebaked_texels,
                 s.deferred,
+                s.deferred_in_view,
+                s.visible_pages,
+                if s.dropped { " dropped" } else { "" },
                 s.budget,
+                s.budget_cap,
+                if s.steered { " model" } else { "" },
                 s.spent,
                 s.gpu_bake_ms,
                 s.gpu_render_ms
