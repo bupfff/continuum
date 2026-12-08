@@ -4610,6 +4610,28 @@ fn defer_slot(s: u32) {
     }
 }
 
+// A moved object's page out of view (M48, `CacheOptions::own_skies`,
+// indirect.z bit 3; true if handled). Hidden with its sky still the guess
+// (3: re-baked in view in an earlier frame of the move), it is marked
+// invalid: deferring left the mark standing, and the sky's re-bake then
+// cleared it with the light of that earlier frame (M47's plate, 14-15 of
+// its pages). With a known sky under the exact test, it is deferred with
+// its sky marked changed: deferred for its light alone, it kept the sky
+// from before the move.
+fn own_out_of_view(s: u32, mark: u32) -> bool {
+    if ((vc.indirect.z & 8u) == 0u) { return false; }
+    if (mark == 3u) {
+        mark_invalid(s);
+        return true;
+    }
+    let known_sky = vc.sky.y == 1u && bitcast<u32>(sky_ledger[2u * s + 1u].w) != 0u;
+    if (known_sky && exact_sky()) {
+        sky_changed(s, false);
+        return true;
+    }
+    return false;
+}
+
 // Whether no mover but deforming objects catching up in slices may have
 // changed box `p`'s light: no other moved object's boxes reach it.
 fn lag_only(p: Box3) -> bool {
@@ -5327,6 +5349,7 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
         // leak scene's crate was missing from every bounce sample the
         // ledger re-gathered after its move, and each gathered again).
         if (!visible) {
+            if (own_out_of_view(s, mark)) { return; }
             defer_slot(s);
             return;
         }

@@ -120,6 +120,8 @@ pub struct Case {
     pub reflection_cones: Option<bool>,
     /// `CacheOptions::deforming_boxes` instead of the default.
     pub deforming_boxes: Option<bool>,
+    /// `CacheOptions::own_skies` instead of the default (M48).
+    pub own_skies: Option<bool>,
     /// `CacheOptions::direct_rays` instead of the default (with
     /// `area_texels`).
     pub direct_rays: Option<u32>,
@@ -252,6 +254,9 @@ impl Case {
         }
         if let Some(d) = self.deforming_boxes {
             cache_options.deforming_boxes = d;
+        }
+        if let Some(o) = self.own_skies {
+            cache_options.own_skies = o;
         }
         if let Some(c) = self.cost_model {
             cache_options.cost_model = c;
@@ -584,6 +589,7 @@ pub fn gltf_case(
         guess_share: None,
         reflection_cones: None,
         deforming_boxes: None,
+        own_skies: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -659,6 +665,7 @@ pub fn field_case() -> Case {
         guess_share: None,
         reflection_cones: None,
         deforming_boxes: None,
+        own_skies: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -729,6 +736,7 @@ pub fn foliage_case() -> Case {
         guess_share: None,
         reflection_cones: None,
         deforming_boxes: None,
+        own_skies: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -920,6 +928,7 @@ pub fn leak_case() -> Case {
         guess_share: None,
         reflection_cones: None,
         deforming_boxes: None,
+        own_skies: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -995,6 +1004,7 @@ pub fn room_case(with_movers: bool) -> Case {
         guess_share: None,
         reflection_cones: None,
         deforming_boxes: None,
+        own_skies: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,

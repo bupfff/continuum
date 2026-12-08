@@ -727,6 +727,15 @@ pub struct CacheOptions {
     /// in frames the object itself moves, and the bounce ledger always
     /// with the loaded boxes (M43–M46).
     pub deforming_boxes: bool,
+    /// A moved object's pages out of view keep neither its light nor its
+    /// sky from before the move (M48): one hidden with its sky still the
+    /// guess (re-baked in view in an earlier frame of the move) is marked
+    /// invalid, any other deferred with its sky marked changed. Off, both
+    /// are deferred for their light alone (M38–M47): M47's plate left 14–15
+    /// pages with the light of an earlier frame of its path once their
+    /// skies re-baked, and after a jump 11 with the sky from before. On by
+    /// default.
+    pub own_skies: bool,
     /// Experiments only: glossy reflection rays for materials (M10 gate 2;
     /// on by default).
     #[doc(hidden)]
@@ -928,6 +937,7 @@ impl Default for CacheOptions {
             glossy_rays: true,
             reflection_cones: true,
             deforming_boxes: true,
+            own_skies: true,
             hardware_shading: true,
             self_spacing: 0.01,
             sky_later: true,
@@ -3353,10 +3363,12 @@ impl VirtualCache {
                 self.indirect_jobs.len() as u32,
                 self.options.indirect as u32,
                 // Bit 1: pixels without a page guessed by rays (M45); bit
-                // 2: reflections' ray cones (M46).
+                // 2: reflections' ray cones (M46); bit 3: moved objects'
+                // pages out of view, their skies (M48).
                 !self.options.glossy_rays as u32
                     | (self.guess_now() as u32) << 1
-                    | (self.options.reflection_cones as u32) << 2,
+                    | (self.options.reflection_cones as u32) << 2
+                    | (self.options.own_skies as u32) << 3,
                 if self.hardware_edges {
                     if self.options.edge_samples == 2 { 3 } else { 2 }
                 } else {

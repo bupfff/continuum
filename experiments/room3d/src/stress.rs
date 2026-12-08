@@ -251,6 +251,7 @@ pub fn with_scene(sweep: Sweep, scene: InstancedScene) -> Case {
         guess_share: None,
         reflection_cones: None,
         deforming_boxes: None,
+        own_skies: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,

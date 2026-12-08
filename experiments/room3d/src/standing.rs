@@ -141,6 +141,21 @@ impl Standing {
         r.set_transform(self.plate, self.rotation, self.case.origin + p.as_dvec3());
     }
 
+    /// A camera on the plate's face where its path ends (M48: its pages
+    /// out of view from `case.camera`), from the character's side, low and
+    /// a radius aside.
+    pub fn look(&self) -> Camera {
+        let n = self.rotation.z_axis * -1.0;
+        let u = self.rotation.x_axis * -1.0;
+        let radius = self.case.camera.eye.distance(self.at) / 3.0;
+        let flat = Vec3::new(n.x, n.y, 0.0).normalize();
+        Camera {
+            eye: self.at - flat * 1.5 * radius + u * radius + Vec3::Z * 0.2 * radius,
+            target: self.to,
+            vertical_fov_degrees: 50.0,
+        }
+    }
+
     /// The plate's position `x` of the way along its path, in the world.
     pub fn plate_at(&self, x: f32) -> DVec3 {
         self.case.origin + self.from.lerp(self.to, x).as_dvec3()
@@ -198,5 +213,47 @@ impl Standing {
             image,
             check,
         }
+    }
+}
+
+impl Standing {
+    /// The end state from cold looking at the plate's face (M48), settled:
+    /// the image (`QW`×`QH`, averaged 2×2).
+    pub fn look_reference(&self, options: continuum_gpu::CacheOptions, cap: f64) -> Vec<[f32; 3]> {
+        use crate::scorecard::{H, W, halve, settle, target};
+        let mut r = self.case.renderer((W, H), options);
+        let view = target(&r, (W, H));
+        self.pose(&mut r);
+        self.place(&mut r, 1.0);
+        settle(&mut r, self.look(), &view, cap, |_, _, _| {});
+        halve(&r.read_colors())
+    }
+
+    /// M48's run: settled with the plate where its path starts; moved over
+    /// `frames` frames; settled again from the case's camera, then from
+    /// the plate's face (`look`): the image there and the cache checked.
+    pub fn look_run(
+        &self,
+        options: continuum_gpu::CacheOptions,
+        frames: usize,
+        cap: f64,
+    ) -> (Vec<[f32; 3]>, continuum_gpu::CacheCheck) {
+        use crate::scorecard::{H, W, guard, halve, settle, target};
+        let mut r = self.case.renderer((W, H), options);
+        let view = target(&r, (W, H));
+        self.pose(&mut r);
+        self.place(&mut r, 0.0);
+        settle(&mut r, self.case.camera, &view, cap, |_, _, _| {});
+        for k in 0..frames {
+            self.place(&mut r, (k + 1) as f32 / frames as f32);
+            let t = std::time::Instant::now();
+            r.render(self.case.camera, &view);
+            r.wait();
+            guard(t, "moving");
+        }
+        settle(&mut r, self.case.camera, &view, cap, |_, _, _| {});
+        settle(&mut r, self.look(), &view, cap, |_, _, _| {});
+        let image = halve(&r.read_colors());
+        (image, r.verify_cache())
     }
 }
