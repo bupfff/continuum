@@ -111,6 +111,7 @@ pub fn case(ground: f32, with_cube: bool, area_texels: bool, spread: Option<bool
         refit: None,
         sky_cull: None,
         catchup_edits: None,
+        guess_share: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,

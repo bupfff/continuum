@@ -114,6 +114,8 @@ pub struct Case {
     pub sky_cull: Option<bool>,
     /// `CacheOptions::catchup_edits` instead of the default (M44 gate 1).
     pub catchup_edits: Option<bool>,
+    /// `CacheOptions::guess_share` instead of the default (M45).
+    pub guess_share: Option<f32>,
     /// `CacheOptions::direct_rays` instead of the default (with
     /// `area_texels`).
     pub direct_rays: Option<u32>,
@@ -237,6 +239,9 @@ impl Case {
         }
         if let Some(c) = self.catchup_edits {
             cache_options.catchup_edits = c;
+        }
+        if let Some(g) = self.guess_share {
+            cache_options.guess_share = g;
         }
         if let Some(c) = self.cost_model {
             cache_options.cost_model = c;
@@ -566,6 +571,7 @@ pub fn gltf_case(
         refit: None,
         sky_cull: None,
         catchup_edits: None,
+        guess_share: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -638,6 +644,7 @@ pub fn field_case() -> Case {
         refit: None,
         sky_cull: None,
         catchup_edits: None,
+        guess_share: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -705,6 +712,7 @@ pub fn foliage_case() -> Case {
         refit: None,
         sky_cull: None,
         catchup_edits: None,
+        guess_share: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -893,6 +901,7 @@ pub fn leak_case() -> Case {
         refit: None,
         sky_cull: None,
         catchup_edits: None,
+        guess_share: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -965,6 +974,7 @@ pub fn room_case(with_movers: bool) -> Case {
         refit: None,
         sky_cull: None,
         catchup_edits: None,
+        guess_share: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,

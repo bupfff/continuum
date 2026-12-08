@@ -277,6 +277,16 @@ pub struct CacheOptions {
     /// while an edit's work went on, reached 105 ms, and 99-102 ms under a
     /// ceiling of 90: frames overshoot it by about 10 ms); 0: none.
     pub frame_ceiling_ms: f32,
+    /// A pixel without a page at any mip is guessed by rays (a shadow ray
+    /// to each light, four to the sky reading the cache where they land;
+    /// M38 gate 2) only while the share of such pixels, as last read back,
+    /// is at most this; otherwise, and until the first read-back, it is lit
+    /// unshadowed. 0.05 by default (M45): after an edit few pixels lack a
+    /// page and the guess keeps them from showing light through walls; at a
+    /// cold start nearly all do, and the guess on every one held Sponza's
+    /// pixels without a page over 1% until 4.8 s, against 1.3 s without
+    /// it. 1: always (as M38–M44); 0: never.
+    pub guess_share: f32,
     /// Pages the pool holds. Each texel holds one channel per light, then
     /// the sky's, so the pool takes 81 × 4 bytes × channels per page: 340 MB
     /// at the default 2^19 pages with one light, 680 MB with three. Fewer
@@ -835,6 +845,7 @@ impl Default for CacheOptions {
             cost_model: true,
             floor_overrun: 0.25,
             frame_ceiling_ms: 80.0,
+            guess_share: 0.05,
             pages: 1 << 19,
             sky_spacing: 0.0,
             sky_sample_cost: 10,
@@ -1710,6 +1721,10 @@ pub(crate) struct VirtualCache {
     /// Pages were deferred when last counted (`slot_stale` 4): the stale
     /// pass runs until none are, moving or not.
     deferred: bool,
+    /// The share of pixels without a page at any mip, as last read back
+    /// (`CacheOptions::guess_share`, M45), and the pixels a frame.
+    fallback_share: Option<f32>,
+    pixels: u32,
     /// The last frame an object moved (M38 gate 2): counts read back from
     /// frames before it do not clear `deferred`.
     moved_at: u32,
@@ -2486,6 +2501,8 @@ impl VirtualCache {
             poses: poses.to_vec(),
             lights_moved: false,
             deferred: false,
+            fallback_share: None,
+            pixels: 0,
             moved_at: 0,
             edit_now: false,
             edits: Default::default(),
@@ -3185,6 +3202,7 @@ impl VirtualCache {
         height: u32,
         vertical_fov_degrees: f32,
     ) -> [u32; 6] {
+        self.pixels = width * height;
         let mut updates: Vec<[u32; 4]> = Vec::new();
         let dirty = self.table.take_dirty();
         if dirty.len() > UPDATES_CAPACITY {
@@ -3312,7 +3330,8 @@ impl VirtualCache {
             indirect: [
                 self.indirect_jobs.len() as u32,
                 self.options.indirect as u32,
-                !self.options.glossy_rays as u32,
+                // Bit 1: pixels without a page guessed by rays (M45).
+                !self.options.glossy_rays as u32 | (self.guess_now() as u32) << 1,
                 if self.hardware_edges {
                     if self.options.edge_samples == 2 { 3 } else { 2 }
                 } else {
@@ -3890,6 +3909,21 @@ impl VirtualCache {
     /// `hit_rays` (21), `one_level` (22), `area_spread` (23), `area_mips`
     /// (24–28), `area_flat` (29), `lobe_light` (30), `dielectric_exact`
     /// (31).
+    /// Whether this frame guesses pixels without a page by rays
+    /// (`CacheOptions::guess_share`, M45; development:
+    /// `CONTINUUM_GUESS_SHARE` overrides it).
+    fn guess_now(&self) -> bool {
+        static V: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+        let share = V
+            .get_or_init(|| {
+                std::env::var("CONTINUUM_GUESS_SHARE")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+            })
+            .unwrap_or(self.options.guess_share);
+        share >= 1.0 || self.fallback_share.is_some_and(|f| f <= share)
+    }
+
     fn extra_y(&self) -> u32 {
         let o = &self.options;
         let hw = self.bounce_rays;
@@ -4682,6 +4716,9 @@ impl VirtualCache {
         }
         let record = &mut self.log[frame as usize - 1];
         record.fallback_pixels = counters[0];
+        if self.pixels > 0 {
+            self.fallback_share = Some(counters[0] as f32 / self.pixels as f32);
+        }
         record.requests = count as u32;
         record.samples = counters[2];
         record.at_wanted = counters[3];

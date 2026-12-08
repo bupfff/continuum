@@ -7551,6 +7551,10 @@ fn guess_terms(point: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return e;
 }
 
+// Whether this frame guesses pixels without a page by rays (indirect.z bit
+// 1; `CacheOptions::guess_share`, M45): only while few pixels lack a page.
+fn guess_on() -> bool { return (vc.indirect.z & 2u) != 0u; }
+
 // A pixel without a page's guess (M38 gate 2): whether light `r`'s centre
 // is in sight of `point` (1 or 0).
 fn guess_light(point: vec3<f32>, r: LightRect) -> f32 {
@@ -7799,7 +7803,7 @@ fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {
     let terms = vc_light_terms(false, f, point, normal, base, mat, dir);
     var e = terms[0];
     var spec = terms[1];
-    if (!f.found) { e = guess_terms(point, normal); }
+    if (!f.found && guess_on()) { e = guess_terms(point, normal); }
     if (!f.found || f.guess) { vc_fell_back = true; }
     var bounce = vec3<f32>(0.0);
     // Bounce light from the world-space cells (M35), the pages' samples off.
@@ -7836,7 +7840,7 @@ fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {
     // `CacheOptions::dielectric_exact`), the metal's by Schlick's.
     let fix = select(1.0, terms4.z, dielectric_exact());
     let albedo_spec = mix((shade_spec.xyz * ab.x + shade_spec.w * ab.y) * fix, base * ab.x + ab.y, mat.x);
-    if (vc.indirect.z == 0u && max(albedo_spec.x, max(albedo_spec.y, albedo_spec.z)) > 0.005) {
+    if ((vc.indirect.z & 1u) == 0u && max(albedo_spec.x, max(albedo_spec.y, albedo_spec.z)) > 0.005) {
         // A shading or mapped normal can turn the mirror direction below the
         // surface itself; it is kept just above it instead (as Cycles'
         // ensure_valid_reflection does).
@@ -7912,7 +7916,7 @@ fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {
         let abc = env_brdf(max(dot(nc, -dir), 1e-4), shade_coat.y);
         let fc = (0.04 * abc.x + abc.y) * dielectric_fix(max(dot(nc, -dir), 1e-4), shade_coat.y);
         var coat = vc_coat_spec;
-        if (vc.indirect.z == 0u) {
+        if ((vc.indirect.z & 1u) == 0u) {
             var refl = reflect(dir, nc);
             let up = dot(refl, hit.normal);
             if (up < 0.01) { refl = normalize(refl + hit.normal * (0.01 - up)); }
