@@ -50,6 +50,7 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 | Sponza settling again after a walk | 26.4–31.0 s (not within 60 s since M38), as close to Cycles; bar 30 s missed once in three | M46 G1 (failed) |
 | A standing character under another mover's shadow | 0.000–0.002% from a cold start (2.3–7.1% before) | M47 G1 |
 | A mover's own pages out of view, once settled | no value off a re-bake (43–840 before), edits still exact | M48 G1 |
+| An update after many movers stop (1–4,096 of 4,096 cubes) | within 1% in 0.107–0.565× a cold start's time (2.0–2.8× before for 16 or more), no frame worse than the stop's | M49 G1 |
 
 **Where a frame's time goes** (M41, the scorecard's eight scenes): once
 the light has settled, a frame is its camera passes (the bake takes 0%).
@@ -110,7 +111,15 @@ work the cache keeps.
   move once the cache settles (M48, `CacheOptions::own_skies`, on: one
   hidden for its sky is dropped, any other re-bakes its sky with its
   light; before, a plate's coarse pages kept an earlier frame's light or
-  the old sky, 43–840 values, unseen in the image). glTF node animations play this
+  the old sky, 43–840 values, unseen in the image). When movers stop with
+  more than half the pages in view deferred (shown with their light from
+  before until re-baked), those pages go coarse first for 32 frames: each
+  is replaced by its page two mips coarser once that one is baked, and
+  pixels ask for their own pages again (M49,
+  `CacheOptions::deferred_restart`, 0.5; above 1, off). After 64 of 4,096
+  cubes stopped, the image was within 1% in 0.12 s instead of 0.58 s (a
+  cold start: 0.21 s); full settling takes longer (0.7–1.4 s against
+  0.5–0.6). glTF node animations play this
   way: `Imported::animations` lists the instances an animation moves
   (`Animations::instances`, for `movable`) and their transforms at a time
   (`Animations::pose`, for `set_transform`). Translation and rotation
