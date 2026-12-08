@@ -4619,6 +4619,22 @@ fn lag_only(p: Box3) -> bool {
     return true;
 }
 
+// Whether moved entry `e` reaches slot `s` this frame: a rigid mover's
+// always, a deforming object's catching up in slices (M12 gate 2) only in
+// the frame of the slot's slice (slot mod slices).
+fn in_slice(e: u32, s: u32) -> bool {
+    let slice = bitcast<u32>(moved[e + 3u].w);
+    return slice == 0u || s % (slice >> 16u) == (slice & 0xffffu);
+}
+
+// Whether the exact sky test is culled (M44, `CacheOptions::sky_cull`):
+// with more than four movers, each bin's ray first against the movers'
+// union within its bounding sphere, and a page's samples stopped at the
+// first that sees a mover.
+fn sky_cull() -> bool {
+    return (vc.extra.x & 0x800000u) != 0u;
+}
+
 fn may_be_shadowed(p: Box3, l: u32, s: u32) -> bool {
     let lights_n = vc.sky.z;
     if (!boxes_meet(p, moved_box(2u * l))) { return false; }
@@ -4627,8 +4643,7 @@ fn may_be_shadowed(p: Box3, l: u32, s: u32) -> bool {
     let stride = 4u + 4u * lights_n;
     for (var k = 0u; k < vc.movers.x; k++) {
         let e = first + k * stride;
-        let slice = bitcast<u32>(moved[e + 3u].w);
-        if (slice != 0u && s % (slice >> 16u) != (slice & 0xffffu)) { continue; }
+        if (!in_slice(e, s)) { continue; }
         let r = e + 4u + 4u * l;
         if (boxes_meet(p, moved_box(r)) && hull_meets(p, lb, moved_box(e))) { return true; }
         if (boxes_meet(p, moved_box(r + 2u)) && hull_meets(p, lb, moved_box(e + 2u))) { return true; }
@@ -4848,6 +4863,35 @@ fn sample_sees_mover(key: vec3<u32>, texel: vec2<u32>, apex: vec3<f32>, normal: 
         if (dir.z > 0.0 && ray_meets_box(apex, dir, moved_box(first + (q / 2u) * stride + 2u * (q % 2u)))) { return true; }
     }
     if (!wide && !all) { return false; }
+    if (all && sky_cull()) {
+        // Each bin's ray first against the union of the moved boxes, which
+        // holds them all; only a ray meeting it is traced against each box
+        // (M44: every box in every bin, 192 bins by 118 boxes a sample for
+        // BrainStem's 59 meshes, took its first moving frame's sky test to
+        // 0.5 s).
+        let around = moved_box(2u * lights_n);
+        // The union's bounding sphere, holding the box as `ray_meets_box`
+        // pads it: a sample it lies wholly below or behind sees none of the
+        // boxes, and a bin's ray outside its cone meets none.
+        let far = max(max(abs(around.lo), abs(around.hi)), vec3<f32>(1.0));
+        let pad = 1e-4 * max(far.x, max(far.y, far.z));
+        let c = (around.lo + around.hi) * 0.5;
+        let r = (0.5 * length(around.hi - around.lo) + 1.75 * pad) * 1.001 + 1e-6;
+        let v = c - apex;
+        let d = length(v);
+        if (c.z + r <= apex.z || dot(normal, v) < -r) { return false; }
+        let lim = select(sqrt(max(1.0 - (r / d) * (r / d), 0.0)) - 1e-4, -2.0, d <= r);
+        let axis = v / max(d, 1e-20);
+        for (var b = 0u; b < IND_BINS; b++) {
+            let dir = turned_bin(normal, b, spin);
+            if (dir.z <= 0.0 || dot(dir, axis) < lim || !ray_meets_box(apex, dir, around)) { continue; }
+            for (var k = 0u; k < vc.movers.x; k++) {
+                let e = first + k * stride;
+                if (ray_meets_box(apex, dir, moved_box(e)) || ray_meets_box(apex, dir, moved_box(e + 2u))) { return true; }
+            }
+        }
+        return false;
+    }
     if (all) {
         for (var b = 0u; b < IND_BINS; b++) {
             let dir = turned_bin(normal, b, spin);
@@ -5364,6 +5408,7 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
 // workgroup, and the page listed once.
 var<workgroup> stale_cand: vec2<u32>;
 var<workgroup> stale_sky_seen: u32;
+var<workgroup> stale_sky_hit: atomic<u32>;
 var<workgroup> stale_jobs: atomic<u32>;
 var<workgroup> stale_entry: u32;
 
@@ -5375,6 +5420,7 @@ fn vc_stale_texels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
         if (c < min(atomicLoad(&mover_stats[4]), arrayLength(&candidates))) { first = candidates[c]; }
         stale_cand = first;
         stale_sky_seen = 0u;
+        atomicStore(&stale_sky_hit, 0u);
         atomicStore(&stale_jobs, 0u);
     }
     let cand = workgroupUniformLoad(&stale_cand);
@@ -5390,6 +5436,9 @@ fn vc_stale_texels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
         // Each sample at the stride of the page's last sky bake.
         let every = bitcast<u32>(sky_ledger[2u * s + 1u].w);
         for (var t = li; t < PAGE_TEXELS; t += 64u) {
+            // One sample that sees a mover lists the page: the rest stop
+            // (M44).
+            if (sky_cull() && atomicLoad(&stale_sky_hit) != 0u) { break; }
             let x = t % PAGE_STRIDE;
             let y = t / PAGE_STRIDE;
             if (every == 0u || x % every != 0u || y % every != 0u) { continue; }
@@ -5398,6 +5447,7 @@ fn vc_stale_texels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
             let surface = vc_surface(m, chart, n, texel);
             if (surface.ok && sample_sees_mover(info.xyz, texel, surface.apex, surface.normal)) {
                 stale_sky_seen = 1u;
+                atomicStore(&stale_sky_hit, 1u);
             }
         }
         let seen = workgroupUniformLoad(&stale_sky_seen);

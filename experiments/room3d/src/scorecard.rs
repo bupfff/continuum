@@ -110,6 +110,10 @@ pub struct Case {
     /// `RendererOptions::refit_deforming` instead of the default (M43 gate
     /// 1).
     pub refit: Option<bool>,
+    /// `CacheOptions::sky_cull` instead of the default (M44 gate 1).
+    pub sky_cull: Option<bool>,
+    /// `CacheOptions::catchup_edits` instead of the default (M44 gate 1).
+    pub catchup_edits: Option<bool>,
     /// `CacheOptions::direct_rays` instead of the default (with
     /// `area_texels`).
     pub direct_rays: Option<u32>,
@@ -227,6 +231,12 @@ impl Case {
         }
         if let Some(r) = self.request_split {
             cache_options.request_split = r;
+        }
+        if let Some(c) = self.sky_cull {
+            cache_options.sky_cull = c;
+        }
+        if let Some(c) = self.catchup_edits {
+            cache_options.catchup_edits = c;
         }
         if let Some(c) = self.cost_model {
             cache_options.cost_model = c;
@@ -554,6 +564,8 @@ pub fn gltf_case(
         error_target: None,
         cost_model: None,
         refit: None,
+        sky_cull: None,
+        catchup_edits: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -624,6 +636,8 @@ pub fn field_case() -> Case {
         error_target: None,
         cost_model: None,
         refit: None,
+        sky_cull: None,
+        catchup_edits: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -689,6 +703,8 @@ pub fn foliage_case() -> Case {
         error_target: None,
         cost_model: None,
         refit: None,
+        sky_cull: None,
+        catchup_edits: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -875,6 +891,8 @@ pub fn leak_case() -> Case {
         error_target: None,
         cost_model: None,
         refit: None,
+        sky_cull: None,
+        catchup_edits: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -945,6 +963,8 @@ pub fn room_case(with_movers: bool) -> Case {
         error_target: None,
         cost_model: None,
         refit: None,
+        sky_cull: None,
+        catchup_edits: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,

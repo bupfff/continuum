@@ -63,6 +63,14 @@ fn main() {
             } else {
                 continuum_gpu::CacheOptions::default()
             };
+            // `M44A=1`: as M43 left it (the exact sky test unculled, a
+            // deforming catch-up's first frame an edit).
+            let m44a = std::env::var_os("M44A").is_some();
+            let options = continuum_gpu::CacheOptions {
+                sky_cull: !m44a,
+                catchup_edits: m44a,
+                ..options
+            };
             let mut r = case.renderer((W, H), options);
             let view = target(&r, (W, H));
             case.pose(&mut r, 0.0);
@@ -87,7 +95,33 @@ fn main() {
                 case.pose(&mut r, (k + 1) as f32 / 60.0);
                 let camera = case.camera_at(x * x * (3.0 - 2.0 * x));
                 let t = Instant::now();
-                if k % 4 == 3 {
+                // `FIRST=1`: the first three moving frames profiled, their
+                // largest passes printed (the first pose's hitch).
+                let first = std::env::var_os("FIRST").is_some() && k < 3;
+                if first {
+                    let p = r.render_profiled(camera, &view);
+                    let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+                    let mut passes: Vec<(&str, f64)> = p
+                        .bake_passes
+                        .iter()
+                        .filter(|(n, _)| !n.is_empty())
+                        .map(|(n, d)| (*n, ms(*d)))
+                        .chain(p.camera_passes.iter().map(|(n, d)| (*n, ms(*d))))
+                        .collect();
+                    passes.sort_by(|x, y| y.1.total_cmp(&x.1));
+                    let top: Vec<String> = passes
+                        .iter()
+                        .take(6)
+                        .map(|(n, t)| format!("{n} {t:.1}"))
+                        .collect();
+                    println!(
+                        "  frame {k}: bake {:.1} planning {:.1} geometry {:.1} ms; top passes: {}",
+                        ms(p.bake),
+                        ms(p.planning),
+                        ms(p.geometry),
+                        top.join(", ")
+                    );
+                } else if k % 4 == 3 {
                     let p = r.render_profiled(camera, &view);
                     geometry.push(p.geometry.as_secs_f64() * 1e3);
                 } else {
@@ -95,6 +129,20 @@ fn main() {
                 }
                 r.wait();
                 periods.push(t.elapsed().as_secs_f64() * 1e3);
+                // `CANDS=1`: the stale pass's candidates and re-bakes per
+                // read-back frame.
+                if std::env::var_os("CANDS").is_some() && (k < 12 || k % 20 == 0) {
+                    let st = r.stats().unwrap_or_default();
+                    println!(
+                        "  moving {k}: frame {} candidates {} rebaked pages {} texels {} deferred {} moved {}",
+                        st.frame,
+                        st.candidates,
+                        st.rebaked_pages,
+                        st.rebaked_texels,
+                        st.deferred,
+                        st.moved
+                    );
+                }
             }
             // The slowest moving frames (index, ms).
             let mut slow: Vec<(usize, f64)> = periods.iter().copied().enumerate().collect();

@@ -510,6 +510,23 @@ pub struct CacheOptions {
     /// moving things trails them by a few frames: Fox 9 ms a frame against
     /// 92 ms, BrainStem 24 ms against 110 ms (the basics scorecard).
     pub sky_lag: bool,
+    /// With `sky_lag` and sky rays (the exact sky test, M38), more than
+    /// four objects moved in a frame (M44): each hemicube bin's ray is
+    /// traced against the moved boxes' union first, within its bounding
+    /// sphere, and a page's test stops at its first sample that sees a
+    /// mover (exact: the same pages listed). Off, as before M44: every box
+    /// in every bin, every sample, which took BrainStem's first moving
+    /// frame after rest to 0.57 s (13,231 pages' samples against its 59
+    /// meshes' 118 boxes in 192 bins). On by default.
+    pub sky_cull: bool,
+    /// Whether a frame that moves only deforming objects catching up in
+    /// slices (M12 gate 2) after rest counts as an edit (M38 gate 2: the
+    /// stale pages in view re-baked in its frame, up to 80 ms). Off by
+    /// default (M44): their lighting lags their pose within
+    /// `deforming_budget` by design, and the edit's re-bake took 22–52 ms
+    /// of BrainStem's first moving frame. Rigid moves, and deforming ones
+    /// under `deforming_budget` 0, are edits either way.
+    pub catchup_edits: bool,
     /// Bounce light (M10 gate 1): one bounce of diffuse light, sampled on a
     /// 3×3 grid per page (192 rays each), from the direct light the cache
     /// holds at the hits. The first three lights' bounce re-colors free; later
@@ -852,6 +869,8 @@ impl Default for CacheOptions {
             bounces: 0,
             ledger_epsilon: 0.01,
             sky_lag: true,
+            sky_cull: true,
+            catchup_edits: false,
             indirect: false,
             emission_bounce: true,
             indirect_sample_cost: 8,
@@ -3318,6 +3337,8 @@ impl VirtualCache {
                         && self.options.sky_lag
                         && bounce_flag("exact_sky", true)) as u32)
                         << 19
+                    // The exact sky test culled by the movers' union (M44).
+                    | (self.options.sky_cull as u32) << 23
                     // The probes' paths a lane (32 lanes a sample) and
                     // blocks (M39).
                     | self.options.error_paths.div_ceil(32).min(127) << 1
@@ -3549,7 +3570,10 @@ impl VirtualCache {
         // ms). Deferred instead, they showed light from before the edit
         // until the stale pass reached them two frames later (877 of the
         // leak scene's pages when its crate moved).
-        self.edit_now = !moved.is_empty() && self.moved_at + 1 < self.frame;
+        // (Not a frame moving only deforming objects catching up in slices,
+        // unless `catchup_edits`: M44.)
+        let edit = self.options.catchup_edits || moved.iter().any(|m| m.slice.is_none());
+        self.edit_now = !moved.is_empty() && edit && self.moved_at + 1 < self.frame;
         if self.edit_now {
             self.edits.insert(self.frame);
         }
