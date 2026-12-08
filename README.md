@@ -224,6 +224,7 @@ Selected numbers (1280×720, Apple M4, release builds):
 | Sponza (3 million triangles) against Cycles | 20.73%, rough reflections weighing where light comes from (23.94% before; 30.43% at the start of phase 1) | M27 G2 |
 | Each frame's error against every bounce, with a 95% bound | the bound held in 24 of 25 checks against Cycles at 64 bounces, the estimate 0.87–1.21× the actual; 1.84 ms a frame at most | M39 G1 |
 | Stopping at an error you ask for | 0 of 13 stops above it against Cycles; 0.26× and 0.43× the work of settling, summed over cold starts and edits; a deleted wall 0.29–0.34× by starting over instead of re-gathering | M39 G2, G3 |
+| Where a frame's time goes, eight scenes | settled frames are their camera passes (the bake 0%); recomputing the stored light to within 1% costs 51–1,078× a settled frame; the profiler within 25% of Instruments per stage | M41 G1 |
 
 ### How it compares
 
@@ -463,7 +464,9 @@ benchmark (M38: nine edits settle exactly in 0.001–0.61× a cold start's
 time, with no frame worse than the one before the edit; a moved crate's
 change spreads through bounce light past its bar, parked), a stress suite
 (M40: overlap and grazing cheap, dense sub-bin clutter costly and less
-exact), each frame's error against
+exact), a cost breakdown per stage (M41: settled frames are their camera
+passes; recomputing the stored light costs 51–1,078× a settled frame),
+each frame's error against
 every bounce with a 95% bound (M39 G1), a bake that stops at an error you
 ask for (G2), and after a large edit a fresh start where the cached light
 is worse than none (G3). Compatibility work and the showcase scene are

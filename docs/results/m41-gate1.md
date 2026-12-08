@@ -38,7 +38,7 @@ by the wall.
 2. **Stored light costs little once settled: PASS.** The bake took 0.0%
    of a settled frame in every scene (no bake pass ran once settled).
 3. **Persistence against recomputing: PASS.** Reaching within 1% of the
-   settled image from an empty cache cost 51.4× (helmet) to 1,077.8×
+   settled image from an empty cache cost 51.4× (DamagedHelmet) to 1,077.8×
    (foliage) a settled frame (bar 10×): 0.25 s to 14.6 s of frames above
    a settled one.
 

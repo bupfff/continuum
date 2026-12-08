@@ -42,6 +42,19 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 | A gradient environment sky against Cycles | 1.37% | M5 G12 |
 | Vertex colors against Cycles | 1.29% | M10 G17 |
 | Clamped and mirrored textures against Cycles | 2.18% | M10 G20 |
+| A frame's cost per stage, profiled, against Instruments | within 25% per stage, 0.87–1.03× in sum, in eight scenes | M41 G1 |
+
+**Where a frame's time goes** (M41, the scorecard's eight scenes): once
+the light has settled, a frame is its camera passes (the bake takes 0%).
+Of the timed passes, shading takes 27–52%, visibility 15–28% and
+anti-aliasing 12–49% (the largest stage in Sponza, 9.8 ms of a 23.9 ms
+frame, and in the boulder field); the display's passes about 0.45 ms.
+While objects or characters move, the bake takes 29–79% (direct light
+around moved objects, stale texels on posed characters; BrainStem's 59
+posed meshes also rebuild their hardware structures, 11.5 ms a frame).
+Recomputing the stored light from nothing to within 1% of the settled
+image costs 51× (DamagedHelmet) to 1,078× (foliage) a settled frame: the
+work the cache keeps.
 
 ## Limits, today
 

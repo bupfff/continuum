@@ -114,9 +114,13 @@
   cannot be built on Metal); a store to one component of a `vec4` in storage clobbers
   the others (store whole vectors); ray queries run about 50× slower when tmin skips a long grazing
   path (start rays at the box entry); real-frame pass times come from
-  Instruments (`xcrun xctrace record --template 'Metal System Trace'`,
-  table `metal-gpu-intervals`), and traces fill the disk (delete them
-  after export).
+  `Renderer::render_profiled` (GPU timestamps around every compute pass
+  of a real frame; matches Instruments per frame, M41) or Instruments
+  (`xcrun xctrace record --instrument GPU --attach PID`, table
+  `metal-gpu-intervals`, `scripts/gpu_intervals.py`; the Metal System
+  Trace template slows light frames 2.4×), and traces fill the disk
+  (delete them after export); `read_colors` drains the cache's readbacks
+  and loses their requests mid-run (use `peek_colors`).
 - Cycles references (Blender 5.2 at `/Applications`; `room3d::cycles`):
   - Cycles always averages each pixel's area (at least a one-pixel box), so
     compare our renders supersampled (4×4), never one sample per pixel.

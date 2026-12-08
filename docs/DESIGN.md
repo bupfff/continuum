@@ -2400,7 +2400,11 @@ conversation):
   overlap and grazing cheap, dense sub-bin clutter expensive and inexact,
   many movers slower than starting over.
 - **P4, a cost breakdown per stage** for every scorecard scene (the
-  profiling exists).
+  profiling exists). *Done 2026-12-07* (M41 G1 passed, `m41-gate1.md`):
+  the profiler now times every compute pass of a real frame (within 25%
+  of Instruments per stage); settled frames are their camera passes
+  (anti-aliasing the largest stage in Sponza and the field); recomputing
+  the stored light costs 51–1,078× a settled frame.
 - **P5, NVIDIA hardware** when funded.
 
 **Paused:** phase 2 (compatibility), new features, Landmark 4's showcase
@@ -2423,25 +2427,26 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-07, after M40 gate 1; v0.3.2 + M35–M40).**
+**Start here (updated 2026-12-07, after M41 gate 1; v0.3.2 + M35–M41).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
-  (§3.9). P1 (M38) parked: edits exact, no broken frames, but local edits
-  that spread through bounce light miss 0.25×. P2 (M39) done. P3 (M40)
-  done, failing 3 of 6: overlap and grazing cheap; dense sub-bin clutter
-  208× (64 → 262,144 cubes) and 6.4% from Cycles; side-by-side bars 17.5%;
-  64 movers 1.30× a cold start. Light cones now combine objects as
-  independent occluders.
-- **Next:** (1) P4, the cost per stage; (2) M40's levers: aggregate
-  occlusion prefiltered with a stated error (density), sub-bin coverage
-  masks (A-buffer style: bars), a restart after moves that leave most of
-  the view deferred; (3) P1's levers (propagating a change).
+  (§3.9). P1 (M38) parked: edits exact, but local edits that spread
+  through bounce light miss 0.25×. P2 (M39) done. P3 (M40) done, failing
+  3 of 6 (dense sub-bin clutter 208× and 6.4% from Cycles; side-by-side
+  bars 17.5%; 64 movers 1.30× a cold start). P4 (M41) passed: settled
+  frames are their camera passes, recomputing costs 51–1,078× a settled
+  frame; `render_profiled` times every pass of a real frame.
+- **Next:** (1) M41's findings: the cache's GPU timing never records under
+  the defaults (its cost model never steers the budget); the scorecard's
+  time-to-accuracy marks read with `read_colors` (biased against us);
+  BrainStem's 11.5 ms of rebuilds a moving frame (refit). (2) M40's
+  levers: prefiltered aggregate occlusion (density), sub-bin coverage
+  masks (bars), a restart after large moves. (3) P1's levers.
 - **Pitfalls:** a fixed bake budget in a costly scene makes frames of
-  seconds, near the GPU watchdog (quality runs: use the time-based budget).
-  Listing any mover changes the bake's order (cold starts reach 1%
-  sooner). Sponza's frames vary 49–84 ms at the same work. `cargo fmt
-  --all` (twice), clippy, `smoke` after shader changes; a GPU hang logs
-  the user out.
+  seconds, near the GPU watchdog. `read_colors` mid-run loses the cache's
+  requests (`peek_colors`). Sponza's frames vary 49–84 ms at the same
+  work. `cargo fmt --all` (twice), clippy, `smoke` after shader changes;
+  a GPU hang logs the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.
