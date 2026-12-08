@@ -47,6 +47,7 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 | Deforming geometry's structures refit, not rebuilt | BrainStem (59 meshes) 0.19× the time, moving frames 0.81× (p99 0.87×), the same image | M43 G1 |
 | A character's first moving frame after rest | BrainStem 547–579 → 54–95 ms, the cache still exact | M44 G1 |
 | Pixels without a page under 1% from cold (Sponza) | 1.19 s (4.69 s since M38 G2), its edits still unbroken | M45 G1 |
+| Sponza settling again after a walk | 26.4–31.0 s (not within 60 s since M38), as close to Cycles; bar 30 s missed once in three | M46 G1 (failed) |
 
 **Where a frame's time goes** (M41, the scorecard's eight scenes): once
 the light has settled, a frame is its camera passes (the bake takes 0%).
@@ -223,6 +224,12 @@ work the cache keeps.
   reflect with their exact Fresnel (`dielectric_exact`). Both are on by
   default since M27 gate 2: Sponza 23.94% → 20.73% from Cycles. Scenes
   without metallic-roughness materials skip the lobes.
+  A reflection reads the cache at the mip of its ray cone (the pixel's
+  width where the camera ray meets the surface plus the lobe's spread;
+  `CacheOptions::reflection_cones`, on since M46) and asks for that page
+  only when shown from one more than two mips coarser: Sponza settles
+  again after a walk in 26–31 s instead of more than a minute, as close to
+  Cycles.
 - **Warm-up from cold.** Pixels' requests for pages and bounce or
   reflection rays' are kept apart (`CacheOptions::request_split`, on by
   default since M29 gate 2): with one request per page, a ray's could hide

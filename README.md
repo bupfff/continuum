@@ -229,6 +229,7 @@ Selected numbers (1280×720, Apple M4, release builds):
 | Skinned characters' ray-tracing structures refit, not rebuilt (BrainStem, 59 meshes) | 0.19× the time (10.99 → 2.08 ms a moving frame); moving frames 0.81× (p99 0.87×), the same image; after the motion the cache settles to exactly a fresh re-bake | M43 G1 |
 | A skinned character's first moving frame after rest (BrainStem) | 547–579 → 54–95 ms; the cache still exact after the motion; moving frames 0.82× | M44 G1 |
 | Sponza's first seconds from cold | pixels without a page under 1% at 1.19 s (4.69 s since M38 G2, bisected); the image at 4 s 39.7% from settled (132.5%); edits still unbroken | M45 G1 |
+| Sponza settling again after a walk | 26.4–31.0 s (not within 60 s since M38, bisected), as close to Cycles; the 30 s bar missed in one pass of three | M46 G1 (failed) |
 
 ### How it compares
 
@@ -472,7 +473,8 @@ exact), a cost breakdown per stage (M41: settled frames are their camera
 passes; recomputing the stored light costs 51–1,078× a settled frame),
 the bake budget steered by the GPU's timings again (M42), skinned
 characters' structures refit in place (M43) and no hitch when one
-starts moving (M44), Sponza's first seconds from cold back (M45), each frame's
+starts moving (M44), Sponza's first seconds from cold back (M45) and
+its settling after a walk (M46, 26–31 s against a 30 s bar), each frame's
 error against
 every bounce with a 95% bound (M39 G1), a bake that stops at an error you
 ask for (G2), and after a large edit a fresh start where the cached light

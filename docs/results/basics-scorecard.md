@@ -679,3 +679,33 @@ from cold (motion, settled frames and Cycles within noise):
   30 s since before M38).
 - Settled frames, moving frames and the images against Cycles within
   noise of M44's.
+
+## After M46 (2026-12-08)
+
+The full scorecard after M46 (reflections ask for their ray cone's mip,
+`CacheOptions::reflection_cones`, on by default though M46 gate 1 failed).
+`experiments/room3d/out/scorecard_m46.out`, 3.6 min. Against M45's run
+(the same day):
+
+| Scene | Warm-up: settled | Settles again | Sponza after the motion against Cycles: at the stop / settled |
+|---|---|---|---|
+| sponza | **26.21 s** (45.50) | **22.88 s** (not within 60 s) | **23.9% / 22.4%** (25.3% / 22.7%) |
+| field | 12.52 s (11.95) | 12.33 s (10.01) | |
+| brainstem | 3.99 s (3.67) | 5.77 s (6.48) | |
+| foliage | 12.46 s (10.54) | 1.89 s (1.86) | |
+
+- **Sponza settles from cold and again after its walk within the
+  scorecard's 60 s cap:** 26.2 s and 22.9 s (M46 gate 1's three passes:
+  26.4, 26.8 and 31.0 s again, against a 30 s bar). Its image after the
+  walk is 1.4 points closer to Cycles at the stop (23.9% against 25.3%):
+  the reflections' pages arrive sooner.
+- **Sponza's 16 s mark is unchanged (27.3%, 27.1% in M45):** the
+  reflections' requests were not what held it.
+- The field's settling (12.5 s from cold, 12.3 s again) lies within this
+  week's runs (12.0–19.1 s and 10.0–12.1 s). The foliage's from cold (12.5
+  s against 10.5) lies above its seen range (8.1–11.6 s, `safety-nets.md`
+  and this week's) but within its A/A ratio (0.72× between two renderers
+  of the same code); M46 changes only glossy reflections' requests, and
+  the foliage has no metallic-roughness materials. Settled frames, moving
+  frames and the images against Cycles within noise of M45's (Sponza's
+  20.70%, the same).

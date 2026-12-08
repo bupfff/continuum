@@ -2432,22 +2432,21 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-08, after M45 gate 1; v0.3.2 + M35–M45).**
+**Start here (updated 2026-12-08, after M46 gate 1; v0.3.2 + M35–M46).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
   (§3.9). P1 (M38) parked: edits exact, but local edits that spread
   through bounce light miss 0.25×. P2 (M39) done. P3 (M40) done, failing
-  3 of 6 (dense sub-bin clutter; side-by-side bars 17.5%; 64 movers 1.30×
-  a cold start). P4 (M41) passed. M42–M45 passed: the cost model steers
-  the bake; characters' structures refit; no hitch when one starts
-  moving; Sponza's first seconds back (the guess for pixels without a
-  page only while at most 5% lack one: under 1% at 1.19 s, 4.69 since M38).
-- **Next:** (1) Sponza's settling: after its walk not within 30 s (since
-  before M38 gate 1; M33 23.7 s), and from cold its 16 s mark worse
-  without the guess's slow first frames (27.1% against 14.0%; the floor
-  period's overrun, unchecked); `SC_CAP` lengthens the scorecard's cap.
-  (2) A deforming object standing still keeps its pages' boxes as loaded
-  for other movers' shadows. (3) M40's levers, then P1's.
+  3 of 6 (clutter, side by side, 64 movers). P4 (M41) passed. M42–M45
+  passed (the cost model steers the bake; characters refit; Sponza's
+  first seconds back). M46 failed by a second: reflections
+  ask for their ray cone's mip (on), Sponza settles again in 23–31 s
+  (bar 30; never within 60 s before).
+- **Next:** (1) A deforming object standing still keeps its pages' boxes
+  as loaded for other movers' shadows and bounce charges (M43's caveat).
+  (2) Sponza's bake rate: coarse far pages cost 0.3–1.5 ms each; its 16 s
+  mark from cold 27% (14% with the old guess; the floor period's overrun,
+  unchecked). (3) M40's levers, then P1's.
 - **Pitfalls:** `verify_cache` checks only unmarked pages: deferred ones
   are shown but skipped, so check once marks clear (`m43_dev`
   `VERIFY=2`). The pool interleaves channels per texel. A p99 over 120
