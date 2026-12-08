@@ -707,6 +707,17 @@ pub struct CacheOptions {
     /// edits the cache's queued work was 4–11M units against 0.06–1.7M for
     /// a start from cold to reach 20%; `docs/results/m39-gate3.md`).
     pub error_direct: bool,
+    /// A glossy reflection reads the cache's page at the mip of its ray
+    /// cone (M46): the pixel's width where the camera ray meets the
+    /// reflecting surface plus the lobe's spread (α radians, at least a
+    /// pixel's) over the reflected distance, a texel across
+    /// `pixels_per_texel` such widths (as a pixel's own pages); shown from
+    /// a coarser page, it asks for that one only past two mips coarser. On
+    /// by default; off, the lobe's spread alone (at least 0.002 radians, a
+    /// texel across one width) and every coarser page asking (M38–M45):
+    /// Sponza settled again more than a minute after its walk (asking for
+    /// 5,000–16,000 pages a frame), against 22 s.
+    pub reflection_cones: bool,
     /// Experiments only: glossy reflection rays for materials (M10 gate 2;
     /// on by default).
     #[doc(hidden)]
@@ -906,6 +917,7 @@ impl Default for CacheOptions {
             error_stop: 0.0,
             error_direct: false,
             glossy_rays: true,
+            reflection_cones: true,
             hardware_shading: true,
             self_spacing: 0.01,
             sky_later: true,
@@ -3330,8 +3342,11 @@ impl VirtualCache {
             indirect: [
                 self.indirect_jobs.len() as u32,
                 self.options.indirect as u32,
-                // Bit 1: pixels without a page guessed by rays (M45).
-                !self.options.glossy_rays as u32 | (self.guess_now() as u32) << 1,
+                // Bit 1: pixels without a page guessed by rays (M45); bit
+                // 2: reflections' ray cones (M46).
+                !self.options.glossy_rays as u32
+                    | (self.guess_now() as u32) << 1
+                    | (self.options.reflection_cones as u32) << 2,
                 if self.hardware_edges {
                     if self.options.edge_samples == 2 { 3 } else { 2 }
                 } else {

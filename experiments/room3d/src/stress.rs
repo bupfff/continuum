@@ -249,6 +249,7 @@ pub fn with_scene(sweep: Sweep, scene: InstancedScene) -> Case {
         sky_cull: None,
         catchup_edits: None,
         guess_share: None,
+        reflection_cones: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,

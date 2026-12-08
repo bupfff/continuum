@@ -7578,7 +7578,7 @@ fn guess_around(point: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
         if (hit.mesh == NONE) {
             out.w += 0.25;
         } else {
-            out += vec4<f32>(cached_radiance(point, d, hit, 1.0, false) * 0.7853982, 0.0);
+            out += vec4<f32>(cached_radiance(point, d, hit, 1.0, false, 0.0) * 0.7853982, 0.0);
         }
     }
     return out;
@@ -7886,7 +7886,7 @@ fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {
             var refl = reflect(dir, normal);
             let up = dot(refl, hit.normal);
             if (up < 0.01) { refl = normalize(refl + hit.normal * (0.01 - up)); }
-            seen = mix(reflected_light(point, refl, mat.y), seen, rough);
+            seen = mix(reflected_light(point, refl, mat.y, cone_width(hit.distance)), seen, rough);
         }
         spec += albedo_spec * seen;
     }
@@ -7920,7 +7920,7 @@ fn vc_hit_color(dir: vec3<f32>, hit: Hit, sample: bool) -> vec3<f32> {
             var refl = reflect(dir, nc);
             let up = dot(refl, hit.normal);
             if (up < 0.01) { refl = normalize(refl + hit.normal * (0.01 - up)); }
-            coat += fc * reflected_light(point, refl, shade_coat.y);
+            coat += fc * reflected_light(point, refl, shade_coat.y, cone_width(hit.distance));
         }
         under = under * (1.0 - shade_coat.x * fc) + shade_coat.x * coat;
         vc_transmit *= 1.0 - shade_coat.x * fc;
@@ -8283,10 +8283,18 @@ fn surface_fresnel(vh: f32, base: vec3<f32>, metallic: f32) -> vec3<f32> {
     return mix(dielectric, metal, metallic);
 }
 
+// A reflecting pixel's ray cone (M46, `CacheOptions::reflection_cones`,
+// indirect.z bit 2): the pixel's width where the camera ray of length `d`
+// meets the surface; 0 without.
+fn cone_width(d: f32) -> f32 {
+    return select(0.0, d * vc.params.y, (vc.indirect.z & 4u) != 0u);
+}
+
 // The light arriving at `p` along `refl`: what the cache holds for the
-// surface it meets (its diffuse light, read at the mip matching the lobe's
-// width there), or the sky.
-fn reflected_light(p: vec3<f32>, refl: vec3<f32>, roughness: f32) -> vec3<f32> {
+// surface it meets (its diffuse light, read at the mip matching the ray
+// cone's width there: `width` at `p`, M46, and the lobe's spread), or the
+// sky.
+fn reflected_light(p: vec3<f32>, refl: vec3<f32>, roughness: f32, width: f32) -> vec3<f32> {
     let hit = shading_hit(p, refl);
     if (hit.mesh == NONE) {
         // The lobe's width (about 2α radians) in the image's texels (2π
@@ -8295,7 +8303,7 @@ fn reflected_light(p: vec3<f32>, refl: vec3<f32>, roughness: f32) -> vec3<f32> {
         let texels = 2.0 * a * f32(textureDimensions(base_color).x) / 6.2831853;
         return sky_seen_level(refl, log2(max(texels, 1.0)));
     }
-    return cached_radiance(p, refl, hit, roughness, true);
+    return cached_radiance(p, refl, hit, roughness, true, width);
 }
 
 // The light leaving hit `hit` of a ray from `p` along `refl` toward it, as
@@ -8303,10 +8311,19 @@ fn reflected_light(p: vec3<f32>, refl: vec3<f32>, roughness: f32) -> vec3<f32> {
 // with `ask` the pages it lacks asked for. (Asked for by the guess for
 // pixels without a page, they changed the pages a settled view holds: 0.9%
 // from the reference after the leak scene's wall went, M38 gate 2.)
-fn cached_radiance(p: vec3<f32>, refl: vec3<f32>, hit: Hit, roughness: f32, ask: bool) -> vec3<f32> {
+fn cached_radiance(p: vec3<f32>, refl: vec3<f32>, hit: Hit, roughness: f32, ask: bool, width: f32) -> vec3<f32> {
     let q = p + refl * hit.distance;
-    // The lobe's width there: about α radians.
-    let footprint = hit.distance * max(roughness * roughness, 0.002);
+    // The lobe's width there: about α radians, and with a ray cone (M46)
+    // the pixel's width `width` at `p` (Akenine-Möller et al. 2019's cones,
+    // a flat mirror's: the width carried, the spread the lobe's or at least
+    // a pixel's). Without it Sponza's floors asked for pages finer than
+    // their pixels resolve and settled again a minute after its walk.
+    // At the pixels' density (a texel across `vc.params.z` cone widths, as
+    // a pixel's own pages): at one width a texel, Sponza's reflections
+    // wanted a mip finer than the pages of the surfaces they show.
+    let cones = width > 0.0;
+    let spread = select(max(roughness * roughness, 0.002), max(roughness * roughness, vc.params.y), cones);
+    let footprint = (width + hit.distance * spread) * select(1.0, vc.params.z, cones);
     let hc = tri_vchart[hit.tri];
     let uv = chart_uv(hit.mesh, hit.tri, q);
     let top = vc_top_mip(hc, hit.mesh);
@@ -8326,8 +8343,11 @@ fn cached_radiance(p: vec3<f32>, refl: vec3<f32>, hit: Hit, roughness: f32, ask:
     // Shown from a coarser page: the wanted one asked for too. (Asked for
     // only when none was found until M38: after an edit invalidated the
     // wanted pages, coarser ones others held stood in for good, and
-    // Sponza's glints settled 1.3-2.8% darker than a cold start's.)
-    if (ask && slot != NONE && found > want) {
+    // Sponza's glints settled 1.3-2.8% darker than a cold start's.) With
+    // ray cones (M46), only past two mips coarser: asked at once, Sponza's
+    // reflections' pages (costly to bake, far surfaces at coarse mips) held
+    // it 45 s from settling again after its walk, against 22 s.
+    if (ask && slot != NONE && found > want + select(0u, 2u, cones)) {
         vc_request(vc_page(hit.mesh, hc, uv, want).key, 1u | SECONDARY);
     }
     let hn = shading_normal(hit.mesh, hit.tri, q, -refl);

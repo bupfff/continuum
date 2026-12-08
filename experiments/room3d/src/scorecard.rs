@@ -116,6 +116,8 @@ pub struct Case {
     pub catchup_edits: Option<bool>,
     /// `CacheOptions::guess_share` instead of the default (M45).
     pub guess_share: Option<f32>,
+    /// `CacheOptions::reflection_cones` instead of the default (M46).
+    pub reflection_cones: Option<bool>,
     /// `CacheOptions::direct_rays` instead of the default (with
     /// `area_texels`).
     pub direct_rays: Option<u32>,
@@ -242,6 +244,9 @@ impl Case {
         }
         if let Some(g) = self.guess_share {
             cache_options.guess_share = g;
+        }
+        if let Some(c) = self.reflection_cones {
+            cache_options.reflection_cones = c;
         }
         if let Some(c) = self.cost_model {
             cache_options.cost_model = c;
@@ -572,6 +577,7 @@ pub fn gltf_case(
         sky_cull: None,
         catchup_edits: None,
         guess_share: None,
+        reflection_cones: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -645,6 +651,7 @@ pub fn field_case() -> Case {
         sky_cull: None,
         catchup_edits: None,
         guess_share: None,
+        reflection_cones: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -713,6 +720,7 @@ pub fn foliage_case() -> Case {
         sky_cull: None,
         catchup_edits: None,
         guess_share: None,
+        reflection_cones: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -902,6 +910,7 @@ pub fn leak_case() -> Case {
         sky_cull: None,
         catchup_edits: None,
         guess_share: None,
+        reflection_cones: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -975,6 +984,7 @@ pub fn room_case(with_movers: bool) -> Case {
         sky_cull: None,
         catchup_edits: None,
         guess_share: None,
+        reflection_cones: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
