@@ -2432,23 +2432,24 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-08, after M43 gate 1; v0.3.2 + M35–M43).**
+**Start here (updated 2026-12-08, after M44 gate 1; v0.3.2 + M35–M44).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
   (§3.9). P1 (M38) parked: edits exact, but local edits that spread
   through bounce light miss 0.25×. P2 (M39) done. P3 (M40) done, failing
   3 of 6 (dense sub-bin clutter; side-by-side bars 17.5%; 64 movers 1.30×
   a cold start). P4 (M41) passed. M42 passed (the cost model steers the
-  bake). M43 passed: skinned characters' structures refit in place
-  (BrainStem 0.19× the time, moving frames 0.81×), and two stale-pass
-  holes fixed, so the cache settles exactly after deforming motion.
-- **Next:** (1) M43's findings: BrainStem's first moving frame takes
-  0.57 s (before M43 too); a deforming object standing still keeps its
-  pages' boxes as loaded for other movers' shadows; Sponza's first
-  seconds from cold slower since M33 (under 1% at 4.8 s against 1.3;
-  bisect M34–M41). (2) M40's levers: prefiltered aggregate occlusion
-  (density), sub-bin coverage masks (bars), a restart after large moves.
-  (3) P1's levers.
+  bake). M43 passed (skinned characters' structures refit in place; the
+  cache exact after deforming motion). M44 passed: no hitch when a
+  character starts moving (BrainStem 0.57 s → under 95 ms; the exact sky
+  test culled by the movers' union).
+- **Next:** (1) Sponza's first seconds from cold slower since M33 (under
+  1% at 4.8 s against 1.3; bisect M34–M41 with
+  `SC_ONLY=sponza SC_QUALITY=0`), and it does not settle again within 30 s
+  after its walk. (2) A deforming object standing still keeps its pages'
+  boxes as loaded for other movers' shadows. (3) M40's levers
+  (prefiltered aggregate occlusion, sub-bin coverage masks, a restart
+  after large moves), then P1's.
 - **Pitfalls:** `verify_cache` checks only unmarked pages: deferred ones
   are shown but skipped, so check once marks clear (`m43_dev`
   `VERIFY=2`). The pool interleaves channels per texel. A p99 over 120

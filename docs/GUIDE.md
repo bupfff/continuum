@@ -45,6 +45,7 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 | A frame's cost per stage, profiled, against Instruments | within 25% per stage, 0.87–1.03× in sum, in eight scenes | M41 G1 |
 | The bake budget from the GPU's timings | timed in every frame, within 1% of the profiler; settling 0.81–1.12×, moving p99 0.88–1.06× the frame period's alone | M42 G1 |
 | Deforming geometry's structures refit, not rebuilt | BrainStem (59 meshes) 0.19× the time, moving frames 0.81× (p99 0.87×), the same image | M43 G1 |
+| A character's first moving frame after rest | BrainStem 547–579 → 54–95 ms, the cache still exact | M44 G1 |
 
 **Where a frame's time goes** (M41, the scorecard's eight scenes): once
 the light has settled, a frame is its camera passes (the bake takes 0%).
@@ -117,7 +118,15 @@ work the cache keeps.
     (checked by `Renderer::verify_cache` since M43, which found and fixed
     two ways stale light outlived a motion: posed pages kept their boxes
     as loaded, and deferred pages' skies went untested).
-    `InstancedRenderer::deforming_lag` reports the lag.
+    `InstancedRenderer::deforming_lag` reports the lag. A frame moving
+    only deforming objects catching up is not an edit: it does not take
+    an edit's re-bake in its frame (`CacheOptions::catchup_edits`, off).
+  - **No hitch when it starts moving** (M44): with more than four movers
+    (BrainStem's 59 meshes) the exact sky test traces each hemicube bin
+    against the movers' union first, within its bounding sphere, and stops
+    a page's samples at the first that sees a mover
+    (`CacheOptions::sky_cull`, on). BrainStem's first moving frame after
+    rest 54–95 ms (547–579 before), the cache still exact after.
   - **Its ray-tracing structures refit in place** (M43,
     `RendererOptions::refit_deforming`, on by default): each pose refits
     one of a ring of three structures per geometry, all in one submission

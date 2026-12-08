@@ -623,3 +623,26 @@ Against M42's run (2026-12-07), changed rows:
   settles from cold in 35.5 s against 28.7, the noisiest number on the
   card, `docs/results/safety-nets.md`; its first seconds as slow as after
   M42, 4.68 s to under 1%). Against Cycles nothing moved.
+
+## After M44 (2026-12-08)
+
+The full scorecard after M44 (the exact sky test culled by the movers'
+union and stopped at a page's first hit; a deforming catch-up's frame not
+an edit). `experiments/room3d/out/scorecard_m44.out`, 3.8 min. Against
+M43's run (the same day), changed rows:
+
+| Scene | Motion frame (median, p99) | Stop vs settled | Settles again | After the motion against settled: 1 s / 4 s |
+|---|---|---|---|---|
+| brainstem | **30.69, 67.03 ms** (36.21, 69.39) | 10.91% (10.87%) | 7.12 s (8.16) | 8.6% / **2.3%** (9.7% / 6.9%) |
+| foliage | 13.93, 48.65 ms (8.65, 45.55) | 0.25% (0.49%) | 0.33 s (2.08) | 0.0% / 0.0% (same) |
+
+- **BrainStem's moving frames 0.85×** and its light after the motion
+  nearer settled at 4 s (2.3% against 6.9%): M44 gate 1 (its first moving
+  frame 547–579 → 54–95 ms). Near M33's 29.6 ms again.
+- **The foliage's moving median 1.61×**: noise. It has no movers and no
+  deforming geometry, so neither change runs in it (the sky test runs only
+  with movers); its moving median spans 0.62–1.56× A/A
+  (`docs/results/safety-nets.md`).
+- **The other six scenes** within run-to-run noise of M43's (Sponza
+  settles from cold in 28.4 s against 35.5; its first seconds unchanged,
+  4.82 s to under 1%). Against Cycles nothing moved.
