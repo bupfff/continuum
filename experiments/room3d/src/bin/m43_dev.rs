@@ -1,0 +1,117 @@
+//! M43 development: a character's moving frames with its structures rebuilt
+//! (A) or refit (B): the structures' time (every 4th frame profiled), the
+//! frames' median and the settled image's mean and difference between the
+//! sides.
+//!
+//! `cargo run --release -p room3d --bin m43_dev -- fox 30`
+use std::path::Path;
+use std::time::Instant;
+
+use room3d::scorecard::*;
+
+fn main() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("out/assets");
+    let mut args = std::env::args().skip(1);
+    let name = args.next().unwrap_or_else(|| "fox".into());
+    let frames: usize = args.next().and_then(|v| v.parse().ok()).unwrap_or(30);
+    let sides: Vec<String> = std::env::var("SIDES")
+        .unwrap_or_else(|_| "A,B".into())
+        .split(',')
+        .map(|s| s.to_string())
+        .collect();
+    for (case_name, build) in cases(&assets) {
+        if case_name != name {
+            continue;
+        }
+        let mut images = Vec::new();
+        for side in &sides {
+            let mut case = build();
+            case.refit = Some(side == "B");
+            // `FIXED=1`: a fixed bake budget (the scorecard's quality runs'),
+            // no frame target.
+            let options = if std::env::var_os("FIXED").is_some() {
+                continuum_gpu::CacheOptions {
+                    frame_target_ms: 0.0,
+                    bake_budget: 120_000,
+                    ..Default::default()
+                }
+            } else {
+                continuum_gpu::CacheOptions::default()
+            };
+            let mut r = case.renderer((W, H), options);
+            let view = target(&r, (W, H));
+            case.pose(&mut r, 0.0);
+            let settled = settle(&mut r, case.camera, &view, 30.0, |_, _, _| {});
+            let mut geometry = Vec::new();
+            let mut periods = Vec::new();
+            for k in 0..frames {
+                let x = (k + 1) as f32 / frames as f32;
+                case.pose(&mut r, (k + 1) as f32 / 60.0);
+                let camera = case.camera_at(x * x * (3.0 - 2.0 * x));
+                let t = Instant::now();
+                if k % 4 == 3 {
+                    let p = r.render_profiled(camera, &view);
+                    geometry.push(p.geometry.as_secs_f64() * 1e3);
+                } else {
+                    r.render(camera, &view);
+                }
+                r.wait();
+                periods.push(t.elapsed().as_secs_f64() * 1e3);
+            }
+            let stop = case.camera_at(1.0);
+            let again = settle(&mut r, stop, &view, 30.0, |_, _, _| {});
+            let image = r.read_colors();
+            let st = r.stats().unwrap_or_default();
+            println!(
+                "  at settled: deferred {} missed {} lagging {} lag {} stale_pass {} resident {}",
+                st.deferred,
+                st.missed,
+                st.lagging,
+                r.deforming_lag(),
+                st.stale_pass,
+                st.resident
+            );
+            let mean =
+                image.iter().flatten().map(|&v| v as f64).sum::<f64>() / (3 * image.len()) as f64;
+            println!(
+                "{name} {side}: settled {settled:?}; structures median {:.2} ms; moving median {:.2} p99 {:.2} ms; settled again {again:?}; mean {mean:.4}",
+                median_p(&geometry, 0.5).0,
+                median_p(&periods, 0.99).0,
+                median_p(&periods, 0.99).1
+            );
+            images.push(halve(&image));
+        }
+        if images.len() == 2 {
+            let (a, b) = (&images[0], &images[1]);
+            let mean = a.iter().flatten().map(|&v| v as f64).sum::<f64>() / (3 * a.len()) as f64;
+            // Pixels off by more than 10% of the mean, and where.
+            let off: Vec<usize> = (0..a.len())
+                .filter(|&i| (0..3).any(|c| (a[i][c] - b[i][c]).abs() as f64 > 0.1 * mean))
+                .collect();
+            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+            for &i in &off {
+                let (x, y) = (i as u32 % QW, i as u32 / QW);
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+            println!(
+                "{name}: settled image second vs first {:.3}%; {} pixels off >10% of the mean, within x {x0}–{x1}, y {y0}–{y1}",
+                100.0 * clamped_rmse(b, a),
+                off.len()
+            );
+            // `SAVE=1`: both and their difference ×10 (out/m43).
+            if std::env::var_os("SAVE").is_some() {
+                let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("out/m43");
+                std::fs::create_dir_all(&out).expect("out/m43");
+                let diff: Vec<[f32; 3]> = a
+                    .iter()
+                    .zip(b)
+                    .map(|(p, q)| std::array::from_fn(|c| 10.0 * (p[c] - q[c]).abs()))
+                    .collect();
+                let e = 0.5 / mean as f32;
+                save(a, (QW, QH), e, &out.join("first.png"));
+                save(b, (QW, QH), e, &out.join("second.png"));
+                save(&diff, (QW, QH), e, &out.join("diff.png"));
+            }
+        }
+    }
+}

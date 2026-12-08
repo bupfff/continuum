@@ -107,6 +107,9 @@ pub struct Case {
     pub error_target: Option<f32>,
     /// `CacheOptions::cost_model` instead of the default (M42 gate 1).
     pub cost_model: Option<bool>,
+    /// `RendererOptions::refit_deforming` instead of the default (M43 gate
+    /// 1).
+    pub refit: Option<bool>,
     /// `CacheOptions::direct_rays` instead of the default (with
     /// `area_texels`).
     pub direct_rays: Option<u32>,
@@ -310,6 +313,10 @@ impl Case {
         if std::env::var_os("SC_NO_REST").is_some() {
             cache_options.bounce_rest = false;
         }
+        // Development: `SC_COST_MODEL=0` without `CacheOptions::cost_model`.
+        if std::env::var("SC_COST_MODEL").as_deref() == Ok("0") {
+            cache_options.cost_model = false;
+        }
         // Development: `SC_DEFORMING_BUDGET=<n>` for
         // `CacheOptions::deforming_budget`.
         if let Some(b) = std::env::var("SC_DEFORMING_BUDGET")
@@ -373,6 +380,7 @@ impl Case {
         RendererOptions {
             sky: self.sky,
             deforming: self.deforming.clone(),
+            refit_deforming: self.refit.unwrap_or(true),
             movable: self.movers.clone(),
             // Development: `SC_NOBOUNCE=1` without bounce light.
             bounce: self
@@ -545,6 +553,7 @@ pub fn gltf_case(
         request_split: None,
         error_target: None,
         cost_model: None,
+        refit: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -614,6 +623,7 @@ pub fn field_case() -> Case {
         request_split: None,
         error_target: None,
         cost_model: None,
+        refit: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -678,6 +688,7 @@ pub fn foliage_case() -> Case {
         request_split: None,
         error_target: None,
         cost_model: None,
+        refit: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -863,6 +874,7 @@ pub fn leak_case() -> Case {
         request_split: None,
         error_target: None,
         cost_model: None,
+        refit: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -932,6 +944,7 @@ pub fn room_case(with_movers: bool) -> Case {
         request_split: None,
         error_target: None,
         cost_model: None,
+        refit: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -1118,13 +1131,16 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
         {
             eprintln!("table at frame {f}: {held} entries, {differ} differ: {some:?}");
         }
-        // Time to accuracy (E2): the image at each mark passed.
+        // Time to accuracy (E2): the image at each mark passed, peeked
+        // (M41: `read_colors` drains the cache's readbacks and loses their
+        // requests, which held a cold start's first bake to frame 11; every
+        // image read mid-run is peeked since).
         while marked.len() < MARKS.len() && t >= MARKS[marked.len()] {
-            let image = r.read_colors();
+            let image = r.peek_colors();
             marked.push((MARKS[marked.len()], image));
         }
     });
-    let settled_cold = r.read_colors();
+    let settled_cold = r.peek_colors();
     // Development: `SC_SAVE_MARKS=1` saves the cold marks' images and the
     // settled one (out/scorecard).
     if std::env::var_os("SC_SAVE_MARKS").is_some() {
@@ -1279,11 +1295,11 @@ pub fn speed_capped(case: &Case, run_start: Instant, cap: f64) -> Speed {
         100.0 * shares.iter().copied().fold(0.0, f64::max),
     );
     let stopped = case.camera_at(1.0);
-    let at_stop = r.read_colors();
+    let at_stop = r.peek_colors();
     let mut marked: Vec<(f64, Vec<[f32; 3]>)> = Vec::new();
     let resettled = settle(&mut r, stopped, &view, 0.5 * cap, |r, _, t| {
         while marked.len() < AFTER_MARKS.len() && t >= AFTER_MARKS[marked.len()] {
-            let image = r.read_colors();
+            let image = r.peek_colors();
             marked.push((AFTER_MARKS[marked.len()], image));
         }
     });
@@ -1857,7 +1873,7 @@ pub fn speed_pair_passes(
             );
         }
     }
-    let at_stop = [sides[0].r.read_colors(), sides[1].r.read_colors()];
+    let at_stop = [sides[0].r.peek_colors(), sides[1].r.peek_colors()];
     for s in sides.iter_mut() {
         s.stamps.clear();
         s.settled = None;
@@ -1883,7 +1899,8 @@ pub fn speed_pair_passes(
             cold: Vec::new(),
             after: Vec::new(),
             after_small: Vec::new(),
-            settled_small: Vec::new(),
+            // The settled image at the stop, halved (M43 gate 1).
+            settled_small: halve(&settled_image),
         }
     })
 }
@@ -1963,7 +1980,7 @@ pub fn dial_pair_mark(a: &Case, b: &Case, cap: f64, check_s: f64, mark_s: f64) -
         s.stamps.clear();
         s.settled = None;
         s.under_1 = None;
-        let image = s.r.read_colors();
+        let image = s.r.peek_colors();
         kept[k].push((0.0, last_frame(&s.r), image));
     }
     let mut after = [Vec::new(), Vec::new()];
@@ -2004,11 +2021,11 @@ pub fn dial_pair_mark(a: &Case, b: &Case, cap: f64, check_s: f64, mark_s: f64) -
             }
             let next = 0.1 * kept[k].len() as f64;
             if k == 1 && t >= next - 1e-9 && next <= check_s + 1e-9 {
-                let image = s.r.read_colors();
+                let image = s.r.peek_colors();
                 kept[k].push((t, last_frame(&s.r), image));
             }
             if mark_2s[k].is_none() && t >= mark_s {
-                mark_2s[k] = Some(s.r.read_colors());
+                mark_2s[k] = Some(s.r.peek_colors());
             }
         }
         if !busy {

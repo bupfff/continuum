@@ -81,6 +81,10 @@ pub struct RendererOptions {
     /// for a large object). Not with streaming or the sub-pixel path; under
     /// a sky, as movers (slow). Empty (the default): none.
     pub deforming: Vec<usize>,
+    /// Refit each pose's hardware ray-tracing structure in place, rather
+    /// than build a new one (M43; on by default): a pose moves the vertices
+    /// and keeps the triangles. Off: a new structure each pose, as before.
+    pub refit_deforming: bool,
     /// Lights that may move ([`Renderer::set_light`]; not spots). With the
     /// cache, an error ledger re-bakes only what may be more than
     /// `CacheOptions::ledger_epsilon` off (M9 gate 2). Not yet with movers
@@ -174,6 +178,7 @@ impl Default for RendererOptions {
             pixel_cones: false,
             movable: Vec::new(),
             deforming: Vec::new(),
+            refit_deforming: true,
             moving_lights: Vec::new(),
             streaming: None,
             sub_pixel: false,
@@ -403,6 +408,7 @@ impl Renderer {
         let mut inner = inner;
         if !options.deforming.is_empty() {
             inner.set_deforming(scene, &options.deforming);
+            inner.set_refit_deforming(options.refit_deforming);
         }
         inner.set_tone_map(options.tone_map);
         inner.set_auto_exposure(options.auto_exposure);

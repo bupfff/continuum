@@ -1206,6 +1206,14 @@ impl InstancedRenderer {
         }
     }
 
+    /// Whether deforming geometry's hardware structures are refit in place
+    /// each pose (M43; the default) or built anew.
+    pub fn set_refit_deforming(&mut self, refit: bool) {
+        if let Some(hw) = &mut self.hw {
+            hw.refit = refit;
+        }
+    }
+
     /// Makes geometries `geometries` of `scene` (the scene this renderer was
     /// built from) deforming (M12): [`Self::set_vertices`] then poses them.
     /// Every instance of each must be movable.

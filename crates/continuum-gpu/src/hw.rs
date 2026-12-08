@@ -113,6 +113,10 @@ struct Clusters {
     layout: Vec<usize>,
 }
 
+/// Structures in a deforming geometry's ring (M43): the current one and
+/// two that frames in flight may still trace.
+const RING: usize = 3;
+
 /// Acceleration structures for a scene: one bottom-level structure per
 /// geometry, and a top-level instance per object carrying its transform and,
 /// as custom data, its index.
@@ -135,6 +139,16 @@ pub(crate) struct HwScene {
     /// Structures replaced by a deforming geometry's new pose, kept until
     /// frames that may still read them are done (the last few).
     retired: std::collections::VecDeque<wgpu::Blas>,
+    /// Refit deforming geometry's structures in place, not rebuilt (M43).
+    /// Per geometry, a ring of three made to be refit (the current one in
+    /// `blas`, then the older two): each pose refits the oldest, so frames
+    /// still in flight trace the two before it untouched (the residency set
+    /// keeps a top-level structure's bottom ones resident, so Metal orders
+    /// nothing after a frame that traces them).
+    pub(crate) refit: bool,
+    ring: Vec<Vec<wgpu::Blas>>,
+    /// Per geometry, whether its current structure was made to be refit.
+    current_refit: Vec<bool>,
     /// Each object's top-level transform, kept for objects whose geometry
     /// has no structure of its own (M14 gate 4: camera rays see its proxy),
     /// so an instance can be made when a level is pointed at.
@@ -258,32 +272,52 @@ impl HwScene {
         }
     }
 
+    /// A deforming geometry's build entry for `blas`, from its vertices.
+    fn blas_entry<'a>(&'a self, geometry: usize, blas: &'a wgpu::Blas) -> wgpu::BlasBuildEntry<'a> {
+        wgpu::BlasBuildEntry {
+            blas,
+            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                size: self.sizes[geometry].as_ref().expect("size"),
+                vertex_buffer: &self.vertices,
+                first_vertex: self.first_vertex[geometry],
+                vertex_stride: 12,
+                index_buffer: None,
+                first_index: None,
+                transform_buffer: None,
+                transform_buffer_offset: None,
+            }]),
+        }
+    }
+
     /// Builds each geometry listed a new structure from its vertices (a new
     /// pose of its triangles, as many as before, three vertices each; M12:
-    /// deforming geometry), submitted at once, in place of their old ones (kept a few poses for frames in flight). Top-level
-    /// structures that place them are rebuilt after, in the frame's
-    /// encoder.
+    /// deforming geometry), submitted at once, in place of their old ones
+    /// (kept a few poses for frames in flight); with `refit` (M43), once a
+    /// geometry's ring of three is made, refits its oldest in place (the
+    /// same triangles, their boxes recomputed) and makes it the current.
+    /// Top-level structures that place them are rebuilt after, in the
+    /// frame's encoder.
     pub(crate) fn rebuild_geometries(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         poses: &[(usize, Vec<[f32; 3]>)],
     ) {
-        let mut built = Vec::new();
+        if self.ring.len() < self.blas.len() {
+            self.ring.resize(self.blas.len(), Vec::new());
+            self.current_refit.resize(self.blas.len(), false);
+        }
+        // Diagnostics: `CONTINUUM_TRACE_POSES=1` prints the CPU's time for
+        // the uploads and for the submissions.
+        let trace = std::env::var_os("CONTINUUM_TRACE_POSES").is_some();
+        let start = std::time::Instant::now();
+        // Per pose: its geometry, its structure this pose and whether it is
+        // refit (built before) rather than built.
+        let mut built: Vec<(usize, wgpu::Blas, bool)> = Vec::new();
         for (geometry, vertices) in poses {
             let (Some(_), Some(size)) = (&self.blas[*geometry], &self.sizes[*geometry]) else {
                 continue;
             };
-            let blas = device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("deforming geometry"),
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
-                wgpu::BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: vec![size.clone()],
-                },
-            );
             assert_eq!(
                 vertices.len() as u32,
                 size.vertex_count,
@@ -294,48 +328,93 @@ impl HwScene {
                 12 * self.first_vertex[*geometry] as u64,
                 bytemuck::cast_slice(vertices),
             );
-            built.push((*geometry, blas));
+            // The ring's oldest, once all three are made.
+            let ring = &mut self.ring[*geometry];
+            if self.refit && ring.len() + self.current_refit[*geometry] as usize == RING {
+                built.push((*geometry, ring.remove(0), true));
+                continue;
+            }
+            let (flags, update_mode) = if self.refit {
+                (
+                    wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE
+                        | wgpu::AccelerationStructureFlags::ALLOW_UPDATE,
+                    wgpu::AccelerationStructureUpdateMode::PreferUpdate,
+                )
+            } else {
+                (
+                    wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                    wgpu::AccelerationStructureUpdateMode::Build,
+                )
+            };
+            let blas = device.create_blas(
+                &wgpu::CreateBlasDescriptor {
+                    label: Some("deforming geometry"),
+                    flags,
+                    update_mode,
+                },
+                wgpu::BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: vec![size.clone()],
+                },
+            );
+            built.push((*geometry, blas, false));
         }
         if built.is_empty() {
             return;
         }
-        let entries: Vec<wgpu::BlasBuildEntry> = built
-            .iter()
-            .map(|(geometry, blas)| wgpu::BlasBuildEntry {
-                blas,
-                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
-                    wgpu::BlasTriangleGeometry {
-                        size: self.sizes[*geometry].as_ref().expect("size"),
-                        vertex_buffer: &self.vertices,
-                        first_vertex: self.first_vertex[*geometry],
-                        vertex_stride: 12,
-                        index_buffer: None,
-                        first_index: None,
-                        transform_buffer: None,
-                        transform_buffer_offset: None,
-                    },
-                ]),
-            })
-            .collect();
-        // Each in a submission of its own, before the frame's: built in the
-        // frame's encoder before the top-level build that places it, a
-        // structure was never hit (development, M12 gate 1); built together
-        // in one submission (one call, or one call each in one encoder),
-        // they came out empty or broken (BrainStem's frames 6 ms with
-        // nothing hit, or 68 s; 2026-11-29).
-        for e in &entries {
+        let uploaded = start.elapsed();
+        // Each build in a submission of its own, before the frame's: built
+        // in the frame's encoder before the top-level build that places it,
+        // a structure was never hit (development, M12 gate 1); built
+        // together in one submission (one call, or one call each in one
+        // encoder), they came out empty or broken (BrainStem's frames 6 ms
+        // with nothing hit, or 68 s; 2026-11-29; the scratch buffer's
+        // offsets were then unaligned, M43). The refits go in one call, one
+        // submission (M43: BrainStem's 59 took 5.4 ms by the wall in
+        // submissions of their own, 2.1 ms so). Diagnostics:
+        // `CONTINUUM_SEPARATE_REFITS=1` submits each refit alone.
+        let batch = std::env::var_os("CONTINUUM_SEPARATE_REFITS").is_none();
+        let (refits, builds): (Vec<_>, Vec<_>) = built.iter().partition(|b| b.2 && batch);
+        if !refits.is_empty() {
             let mut own = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("deforming geometry"),
             });
-            own.build_acceleration_structures(std::iter::once(e), std::iter::empty());
+            let entries: Vec<wgpu::BlasBuildEntry> =
+                refits.iter().map(|b| self.blas_entry(b.0, &b.1)).collect();
+            own.build_acceleration_structures(entries.iter(), std::iter::empty());
             queue.submit([own.finish()]);
         }
-        drop(entries);
-        let count = built.len();
-        for (geometry, blas) in built {
+        for b in &builds {
+            let mut own = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("deforming geometry"),
+            });
+            own.build_acceleration_structures(
+                std::iter::once(&self.blas_entry(b.0, &b.1)),
+                std::iter::empty(),
+            );
+            queue.submit([own.finish()]);
+        }
+        if trace {
+            eprintln!(
+                "poses: {} structures ({} refit), uploads {:.2} ms, submissions {:.2} ms (CPU)",
+                built.len(),
+                built.iter().filter(|b| b.2).count(),
+                uploaded.as_secs_f64() * 1e3,
+                (start.elapsed() - uploaded).as_secs_f64() * 1e3
+            );
+        }
+        let mut count = 0;
+        for (geometry, blas, _) in built {
+            // The current one joins the ring if made to be refit, else
+            // retires (the rest pose's, or every one without `refit`).
             if let Some(old) = self.blas[geometry].replace(blas) {
-                self.retired.push_back(old);
+                if self.current_refit[geometry] {
+                    self.ring[geometry].push(old);
+                } else {
+                    self.retired.push_back(old);
+                    count += 1;
+                }
             }
+            self.current_refit[geometry] = self.refit;
         }
         // Two poses of each geometry rebuilt in a frame (four before
         // rebuilds were batched, when a frame rebuilt one at a time).
@@ -801,6 +880,9 @@ pub(crate) fn build(
         first_vertex: first,
         sizes: blas_sizes,
         retired: std::collections::VecDeque::new(),
+        refit: true,
+        ring: Vec::new(),
+        current_refit: Vec::new(),
         transforms,
         slots,
         clusters: cluster_set.map(|(c, _, _)| c),

@@ -1504,7 +1504,11 @@ impl super::CapabilitiesQuery {
                     MTLIndirectAccelerationStructureInstanceDescriptor,
                 >())
                 .unwrap(),
-                ray_tracing_scratch_buffer_alignment: 1,
+                // Continuum patch (M43): 256, not 1. Several structures
+                // built in one call share a scratch buffer at offsets this
+                // aligns; Metal states no alignment, and built together at
+                // unaligned offsets they came out broken (2026-11-29).
+                ray_tracing_scratch_buffer_alignment: 256,
                 // Not yet supported
                 ray_tracing_pipeline_group_data_size: 0,
                 ray_tracing_pipeline_group_data_alignment: 0,

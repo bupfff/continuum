@@ -4556,10 +4556,19 @@ fn reserve_rebake(count: u32) -> bool {
 }
 
 // Marks slot `s` deferred if it has no mark yet (a mark already there, an
-// invalid one above all, stands).
+// invalid one above all, stands). The weak exchange may fail spuriously:
+// tried again while the slot holds no mark (M43: once, the page kept its
+// stale light with no mark, never re-baked; BrainStem's settled image
+// differed between runs by up to 0.54% where its feet's shadows fall).
 fn defer_slot(s: u32) {
-    let r = atomicCompareExchangeWeak(&slot_stale[s], 0u, DEFERRED);
-    if (r.exchanged) { atomicAdd(&mover_stats[24], 1u); }
+    loop {
+        let r = atomicCompareExchangeWeak(&slot_stale[s], 0u, DEFERRED);
+        if (r.exchanged) {
+            atomicAdd(&mover_stats[24], 1u);
+            break;
+        }
+        if (r.old_value != 0u) { break; }
+    }
 }
 
 // Whether no mover but deforming objects catching up in slices may have

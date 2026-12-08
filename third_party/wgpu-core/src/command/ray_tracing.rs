@@ -1186,9 +1186,15 @@ fn map_blas<'a>(
         entries,
         scratch_buffer_offset,
     } = storage;
-    if blas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate {
-        log::debug!("only rebuild implemented")
-    }
+    // Continuum patch (M43): a BLAS made with `PreferUpdate` and
+    // `ALLOW_UPDATE` that was built before is refit in place (its geometry's
+    // vertices moved, its triangles the same), not rebuilt. Its build scratch
+    // (reserved above) holds the refit's, which is no larger.
+    let update = blas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate
+        && blas
+            .flags
+            .contains(wgpu_types::AccelerationStructureFlags::ALLOW_UPDATE)
+        && blas.built_index.read().is_some();
     let raw = blas.try_raw(snatch_guard)?;
 
     let state_lock = blas.compacted_state.lock();
@@ -1206,9 +1212,13 @@ fn map_blas<'a>(
     }
     Ok(hal::BuildAccelerationStructureDescriptor {
         entries,
-        mode: hal::AccelerationStructureBuildMode::Build,
+        mode: if update {
+            hal::AccelerationStructureBuildMode::Update
+        } else {
+            hal::AccelerationStructureBuildMode::Build
+        },
         flags: blas.flags,
-        source_acceleration_structure: None,
+        source_acceleration_structure: update.then_some(raw),
         destination_acceleration_structure: raw,
         scratch_buffer,
         scratch_buffer_offset: *scratch_buffer_offset,

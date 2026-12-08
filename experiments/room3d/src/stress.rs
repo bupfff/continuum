@@ -245,6 +245,7 @@ pub fn with_scene(sweep: Sweep, scene: InstancedScene) -> Case {
         request_split: None,
         error_target: None,
         cost_model: None,
+        refit: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
