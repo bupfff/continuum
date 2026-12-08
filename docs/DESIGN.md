@@ -2406,7 +2406,10 @@ conversation):
   (anti-aliasing the largest stage in Sponza and the field); recomputing
   the stored light costs 51–1,078× a settled frame. Its first finding
   fixed in M42 (G1 passed, `m42-gate1.md`): the cache's GPU timing
-  records and its cost model steers the bake budget again.
+  records and its cost model steers the bake budget again. Its second in
+  M43 (G1 passed, `m43-gate1.md`): skinned characters' structures refit
+  in place (BrainStem 0.19× the time); on the way, two holes that left
+  stale light after deforming motion.
 - **P5, NVIDIA hardware** when funded.
 
 **Paused:** phase 2 (compatibility), new features, Landmark 4's showcase
@@ -2429,27 +2432,30 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-07, after M42 gate 1; v0.3.2 + M35–M42).**
+**Start here (updated 2026-12-08, after M43 gate 1; v0.3.2 + M35–M43).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
   (§3.9). P1 (M38) parked: edits exact, but local edits that spread
   through bounce light miss 0.25×. P2 (M39) done. P3 (M40) done, failing
   3 of 6 (dense sub-bin clutter; side-by-side bars 17.5%; 64 movers 1.30×
-  a cold start). P4 (M41) passed. M42 passed: the cache's GPU timing
-  records again and its cost model steers the bake by default (settling
-  0.81–1.12×, moving p99 0.88–1.06× the period's).
-- **Next:** (1) M41's other findings: the scorecard's time-to-accuracy
-  marks read with `read_colors` (biased against us; switch to
-  `peek_colors` and re-run it); BrainStem's 11.5 ms of rebuilds a moving
-  frame (refit, or one submission). (2) M40's levers: prefiltered
-  aggregate occlusion (density), sub-bin coverage masks (bars), a restart
-  after large moves. (3) P1's levers.
-- **Pitfalls:** paired settling with an odd number of swapped starts
-  leans against the side second in more of them (up to 1.1× in the room;
-  M42). The cost model learns the rest of the frame only from GPU-bound
-  frames. `read_colors` mid-run loses the cache's requests
-  (`peek_colors`). `cargo fmt --all` (twice), clippy, `smoke` after
-  shader changes; a GPU hang logs the user out.
+  a cold start). P4 (M41) passed. M42 passed (the cost model steers the
+  bake). M43 passed: skinned characters' structures refit in place
+  (BrainStem 0.19× the time, moving frames 0.81×), and two stale-pass
+  holes fixed, so the cache settles exactly after deforming motion.
+- **Next:** (1) M43's findings: BrainStem's first moving frame takes
+  0.57 s (before M43 too); a deforming object standing still keeps its
+  pages' boxes as loaded for other movers' shadows; Sponza's first
+  seconds from cold slower since M33 (under 1% at 4.8 s against 1.3;
+  bisect M34–M41). (2) M40's levers: prefiltered aggregate occlusion
+  (density), sub-bin coverage masks (bars), a restart after large moves.
+  (3) P1's levers.
+- **Pitfalls:** `verify_cache` checks only unmarked pages: deferred ones
+  are shown but skipped, so check once marks clear (`m43_dev`
+  `VERIFY=2`). The pool interleaves channels per texel. A p99 over 120
+  moving frames is frame 1 (the first pose's frames dominate). Paired
+  settling with an odd number of swapped starts leans against the side
+  second in more of them (M42). `cargo fmt --all` (twice), clippy,
+  `smoke` after shader changes; a GPU hang logs the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.

@@ -226,6 +226,7 @@ Selected numbers (1280×720, Apple M4, release builds):
 | Stopping at an error you ask for | 0 of 13 stops above it against Cycles; 0.26× and 0.43× the work of settling, summed over cold starts and edits; a deleted wall 0.29–0.34× by starting over instead of re-gathering | M39 G2, G3 |
 | Where a frame's time goes, eight scenes | settled frames are their camera passes (the bake 0%); recomputing the stored light to within 1% costs 51–1,078× a settled frame; the profiler within 25% of Instruments per stage | M41 G1 |
 | The bake budget from the GPU's timings, eight scenes | timed in every frame (in none since the timing broke), within 1% of the profiler; settling 0.81–1.12× and moving frames' p99 0.88–1.06× the frame period's alone | M42 G1 |
+| Skinned characters' ray-tracing structures refit, not rebuilt (BrainStem, 59 meshes) | 0.19× the time (10.99 → 2.08 ms a moving frame); moving frames 0.81× (p99 0.87×), the same image; after the motion the cache settles to exactly a fresh re-bake | M43 G1 |
 
 ### How it compares
 
@@ -467,7 +468,8 @@ change spreads through bounce light past its bar, parked), a stress suite
 (M40: overlap and grazing cheap, dense sub-bin clutter costly and less
 exact), a cost breakdown per stage (M41: settled frames are their camera
 passes; recomputing the stored light costs 51–1,078× a settled frame),
-the bake budget steered by the GPU's timings again (M42), each frame's
+the bake budget steered by the GPU's timings again (M42), skinned
+characters' structures refit in place (M43), each frame's
 error against
 every bounce with a 95% bound (M39 G1), a bake that stops at an error you
 ask for (G2), and after a large edit a fresh start where the cached light

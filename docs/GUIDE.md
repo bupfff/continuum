@@ -44,6 +44,7 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 | Clamped and mirrored textures against Cycles | 2.18% | M10 G20 |
 | A frame's cost per stage, profiled, against Instruments | within 25% per stage, 0.87–1.03× in sum, in eight scenes | M41 G1 |
 | The bake budget from the GPU's timings | timed in every frame, within 1% of the profiler; settling 0.81–1.12×, moving p99 0.88–1.06× the frame period's alone | M42 G1 |
+| Deforming geometry's structures refit, not rebuilt | BrainStem (59 meshes) 0.19× the time, moving frames 0.81× (p99 0.87×), the same image | M43 G1 |
 
 **Where a frame's time goes** (M41, the scorecard's eight scenes): once
 the light has settled, a frame is its camera passes (the bake takes 0%).
@@ -112,8 +113,18 @@ work the cache keeps.
   - **Lighting near it lags its pose within a budget**
     (`CacheOptions::deforming_budget`, 512 texel–light cones a frame):
     one light at a time catches up, a slice of its pages a frame. When the
-    object stops, the lighting catches up and the cache is exact again.
+    object stops, the lighting catches up and the cache is exact again
+    (checked by `Renderer::verify_cache` since M43, which found and fixed
+    two ways stale light outlived a motion: posed pages kept their boxes
+    as loaded, and deferred pages' skies went untested).
     `InstancedRenderer::deforming_lag` reports the lag.
+  - **Its ray-tracing structures refit in place** (M43,
+    `RendererOptions::refit_deforming`, on by default): each pose refits
+    one of a ring of three structures per geometry, all in one submission
+    (BrainStem's 59 meshes 2.08 ms a moving frame, 10.99 ms rebuilt; wgpu
+    patched for it, `third_party/`). Off: new structures each pose, each
+    in a submission of its own. The trees keep the topology of the first
+    three poses.
   - **It is still costly.** A 2 m blob 14 m from the camera in the
     million-boulder field costs about 1.6× the frame, with lighting near
     it lagging up to a second and 2–6% from exact there (development, M12

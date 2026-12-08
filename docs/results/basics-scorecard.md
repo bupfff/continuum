@@ -596,3 +596,30 @@ Time to accuracy from cold, against settled (0.25 / 1 / 4 / 16 s): Sponza
   (11.5 ms a frame in M41); M43 takes it up.
 - **Settled frames 2–6% slower** in every scene (Sponza 24.3 against 22.8
   ms); not traced (the laptop's state differs between the two runs too).
+
+## After M43 (2026-12-08)
+
+The full scorecard after M43 (deforming geometry refit in place; posed
+pages take their object's box in the stale pass; deferred pages' skies
+tested every frame). `experiments/room3d/out/scorecard_m43.out`, 4.0 min.
+Against M42's run (2026-12-07), changed rows:
+
+| Scene | Motion frame (median, p99) | Without page in motion (mean, worst) | Stop vs settled | Settles again | Against Cycles |
+|---|---|---|---|---|---|
+| brainstem | **36.21, 69.39 ms** (44.87, 87.40) | 0.03%, 0.23% (0.07%, 0.46%) | 10.87% (11.82%) | 8.16 s (7.22) | 3.28% (3.28%) |
+| fox | 10.08, 12.02 ms (9.86, 11.48) | 0.00%, 0.00% (same) | 4.69% (3.64%) | 2.75 s (2.69) | 2.05% (2.05%) |
+
+- **BrainStem's moving frames 0.81× (p99 0.79×)**: the refit (M43 gate
+  1: its structures 10.99 → 2.08 ms a frame). Still above M33's 29.6 ms,
+  before deforming geometry's structures were built one submission each
+  (2026-11-29).
+- **Fox's stop 1.05 points further from settled**, its moving frames
+  1.02–1.05× (within its A/A spread in M43 gate 1: 1.018×, 1.002×). Likely
+  the settled image now being right: before M43 it kept stale light after
+  the motion (BrainStem's did, by 0.26–0.38%), so the stop's distance from
+  it read low. Not checked on Fox apart (M43 gate 1's Fox image 0.008% B
+  vs A, both sides fixed).
+- **The other six scenes** within run-to-run noise of M42's (Sponza
+  settles from cold in 35.5 s against 28.7, the noisiest number on the
+  card, `docs/results/safety-nets.md`; its first seconds as slow as after
+  M42, 4.68 s to under 1%). Against Cycles nothing moved.
