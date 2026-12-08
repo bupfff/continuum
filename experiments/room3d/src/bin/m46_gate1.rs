@@ -94,10 +94,10 @@ fn main() {
                     let p = r.render_profiled(camera, &view);
                     let st = r.stats().unwrap_or_default();
                     let mut cams = p.camera_passes.clone();
-                    cams.sort_by(|a, b| b.1.cmp(&a.1));
+                    cams.sort_by_key(|a| std::cmp::Reverse(a.1));
                     let mut bakes: Vec<_> =
                         p.bake_passes.iter().filter(|b| !b.0.is_empty()).collect();
-                    bakes.sort_by(|a, b| b.1.cmp(&a.1));
+                    bakes.sort_by_key(|a| std::cmp::Reverse(a.1));
                     let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
                     println!(
                         "  frame {f}: call {:.2} wait {:.2} ms (mean of {n}); bake {:.2} visibility {:.2} shading {:.2} readback {:.2} planning {:.2} ms; budget {} spent {} baked {} requests {}; camera {:?}; bake {:?}",
