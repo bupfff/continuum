@@ -120,3 +120,35 @@ each). Shader and pipeline tests pass; the smoke run 0 failed (2.3 min).
 p99 0.796×; Fox 1.032×, 1.042×; settled 1.001–1.004×). Criterion 2 missed:
 BrainStem's settled image B vs A 0.515% (bar 0.5%), in the same patch
 under its feet; Fox 0.000%.
+
+## Rehearsal 2 (after the fixes)
+
+1.2 min. Criterion 1 passed (BrainStem 10.88 → 2.12 ms, 0.195×; Fox
+0.779×); criterion 2 passed (BrainStem 0.002%, Fox 0.008%). Criterion 3
+missed on BrainStem: moving median 0.937× (bar 0.90), p99 1.018× (bar
+1.00); Fox 1.020×, 0.990×; settled 1.002–1.004×.
+
+The spread of that measure (`m43_dev` `PAIR=4`: `speed_pair_passes`, the
+motion played once, fresh renderers each run), BrainStem B/A:
+
+| Run | moving median A, B (ms) | B/A | p99 A, B (ms) | B/A |
+|---|---|---|---|---|
+| 0 | 45.29, 38.16 | 0.843× | 73.24, 73.89 | 1.009× |
+| 1 | 43.22, 41.41 | 0.958× | 63.25, 72.10 | 1.140× |
+| 2 | 44.59, 38.11 | 0.854× | 78.86, 73.14 | 0.927× |
+| 3 | 45.72, 36.77 | 0.804× | 68.05, 62.15 | 0.913× |
+
+With the two rehearsals, the median under 0.90× in 4 of 6 single passes
+(0.804–0.958×), the p99 under 1.00× in 3 of 6 (0.796–1.140×). Each side's
+slowest moving frames (`m43_dev`, alone, two runs a side): frame 0, the
+first pose after settling, 569–585 ms on both sides (580 ms with the
+page-box fix off: not M43's), then frame 1, 68–85 ms on both; the rest
+under 70 ms. So with 120 frames a pass the p99 is frame 1's time on each
+side, and with the gate's 360 frames about the fourth slowest, frames 0
+and 1 of the passes: the criterion compares a few frames that the refit
+shares with the rebuild. No development changes that without changing the
+criterion; the gate runs as committed (the user's standing preference
+after a miss in rehearsal, M38).
+
+The first moving frame's 0.57 s (BrainStem, both sides, before M43's
+fixes too) is a hitch to look into apart from M43.

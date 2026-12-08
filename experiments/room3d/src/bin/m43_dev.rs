@@ -23,6 +23,31 @@ fn main() {
         if case_name != name {
             continue;
         }
+        // `PAIR=n`: the gate's frames measure (`speed_pair_passes`, A
+        // rebuilt, B refit) n times with the motion played once each, B/A
+        // printed per run (the rehearsal's spread).
+        if let Some(n) = std::env::var("PAIR")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            for k in 0..n {
+                let mut a = build();
+                a.refit = Some(false);
+                let b = build();
+                let [fa, fb] = speed_pair_passes(&a, &b, Instant::now(), 60.0, 1);
+                println!(
+                    "pair {k}: moving median A {:.2} B {:.2} ({:.3}x), p99 A {:.2} B {:.2} ({:.3}x); settled {:.3}x",
+                    fa.motion.0,
+                    fb.motion.0,
+                    fb.motion.0 / fa.motion.0,
+                    fa.motion.1,
+                    fb.motion.1,
+                    fb.motion.1 / fa.motion.1,
+                    fb.frame.0 / fa.frame.0
+                );
+            }
+            return;
+        }
         let mut images = Vec::new();
         for side in &sides {
             let mut case = build();
@@ -71,6 +96,15 @@ fn main() {
                 r.wait();
                 periods.push(t.elapsed().as_secs_f64() * 1e3);
             }
+            // The slowest moving frames (index, ms).
+            let mut slow: Vec<(usize, f64)> = periods.iter().copied().enumerate().collect();
+            slow.sort_by(|x, y| y.1.total_cmp(&x.1));
+            let slow: Vec<String> = slow
+                .iter()
+                .take(6)
+                .map(|(k, t)| format!("{k}: {t:.1}"))
+                .collect();
+            println!("  slowest moving frames: {}", slow.join(", "));
             let stop = case.camera_at(1.0);
             // `VERIFY=2`: the cache checked as soon as the deforming
             // lighting has caught up after the motion, before settling (its
