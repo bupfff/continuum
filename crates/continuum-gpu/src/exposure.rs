@@ -170,6 +170,7 @@ impl Meter {
         size: (u32, u32),
         auto: &AutoExposure,
         rate: f32,
+        timer: Option<&crate::instanced::PassTimer>,
     ) {
         let Some([h, r]) = &self.binds else { return };
         let params = MeterParams {
@@ -179,7 +180,10 @@ impl Meter {
             bounds: [auto.bounds.0, auto.bounds.1, 0.0, 0.0],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
-        let mut pass = encoder.begin_compute_pass(&Default::default());
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("exposure meter"),
+            timestamp_writes: timer.and_then(|t| t.compute("exposure meter", 2)),
+        });
         pass.set_pipeline(&self.histogram);
         pass.set_bind_group(0, h, &[]);
         // Every other pixel in each direction.
@@ -344,6 +348,7 @@ impl BloomPasses {
         encoder: &mut wgpu::CommandEncoder,
         size: (u32, u32),
         bloom: &Bloom,
+        timer: Option<&crate::instanced::PassTimer>,
     ) {
         let Some([d, a, b]) = &self.binds else { return };
         let sigma = (bloom.radius * size.1 as f32 / 4.0).max(0.25);
@@ -357,7 +362,10 @@ impl BloomPasses {
             queue.write_buffer(&self.params[k], 0, bytemuck::bytes_of(&params));
         }
         let groups = (self.quarter.0.div_ceil(8), self.quarter.1.div_ceil(8));
-        let mut pass = encoder.begin_compute_pass(&Default::default());
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("bloom"),
+            timestamp_writes: timer.and_then(|t| t.compute("bloom", 2)),
+        });
         pass.set_pipeline(&self.down);
         pass.set_bind_group(0, d, &[]);
         pass.dispatch_workgroups(groups.0, groups.1, 1);

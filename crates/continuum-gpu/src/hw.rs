@@ -324,7 +324,9 @@ impl HwScene {
         // they came out empty or broken (BrainStem's frames 6 ms with
         // nothing hit, or 68 s; 2026-11-29).
         for e in &entries {
-            let mut own = device.create_command_encoder(&Default::default());
+            let mut own = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("deforming geometry"),
+            });
             own.build_acceleration_structures(std::iter::once(e), std::iter::empty());
             queue.submit([own.finish()]);
         }

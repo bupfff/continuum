@@ -2,9 +2,131 @@
 //! times, lit per pixel with mask cones (no caches), kept on the GPU between
 //! frames.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::Tri;
+
+/// Frames encoded, for their command buffers' labels (M41: a GPU trace
+/// groups each frame's passes by them).
+static FRAME_LABEL: AtomicU64 = AtomicU64::new(0);
+
+/// Pairs of timestamps a profiled frame has room for (M41).
+const PASS_PAIRS: u32 = 64;
+
+/// Timestamps around every pass of a profiled frame (M41): the k-th pass
+/// timed writes queries 2k and 2k + 1. Off outside profiled frames.
+pub(crate) struct PassTimer {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    /// Nanoseconds a tick.
+    period: f32,
+    on: std::cell::Cell<bool>,
+    /// The passes timed so far: label and kind (0 bake, 1 camera, 2
+    /// display).
+    passes: std::cell::RefCell<Vec<(&'static str, u8)>>,
+}
+
+impl PassTimer {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let buffer = |label, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: 16 * PASS_PAIRS as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("profiler timestamps"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2 * PASS_PAIRS,
+            }),
+            resolve: buffer(
+                "profiler resolve",
+                wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            ),
+            read: buffer(
+                "profiler readback",
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            ),
+            period: queue.get_timestamp_period(),
+            on: std::cell::Cell::new(false),
+            passes: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    fn next(&self, label: &'static str, kind: u8) -> Option<u32> {
+        if !self.on.get() {
+            return None;
+        }
+        let mut passes = self.passes.borrow_mut();
+        let k = passes.len() as u32;
+        (k < PASS_PAIRS).then(|| {
+            passes.push((label, kind));
+            k
+        })
+    }
+
+    /// Timestamp writes around a compute pass, while profiling.
+    pub(crate) fn compute(
+        &self,
+        label: &'static str,
+        kind: u8,
+    ) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        self.next(label, kind)
+            .map(|k| wgpu::ComputePassTimestampWrites {
+                query_set: &self.set,
+                beginning_of_pass_write_index: Some(2 * k),
+                end_of_pass_write_index: Some(2 * k + 1),
+            })
+    }
+
+    /// The passes timed and their GPU times, once their frame is waited for
+    /// (resolved in a submission of their own: resolved in the frame's,
+    /// Apple's GPUs gave the previous pass's).
+    fn read(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Vec<(&'static str, u8, Duration)> {
+        let passes = std::mem::take(&mut *self.passes.borrow_mut());
+        if passes.is_empty() {
+            return Vec::new();
+        }
+        let n = 2 * passes.len() as u32;
+        let mut encoder = device.create_command_encoder(&PROFILED);
+        encoder.resolve_query_set(&self.set, 0..n, &self.resolve, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, 8 * n as u64);
+        queue.submit([encoder.finish()]);
+        let slice = self.read.slice(..8 * n as u64);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        let ticks: Vec<u64> = {
+            let data = slice.get_mapped_range().expect("mapped timestamps");
+            bytemuck::cast_slice(&data).to_vec()
+        };
+        self.read.unmap();
+        passes
+            .into_iter()
+            .enumerate()
+            .map(|(k, (label, kind))| {
+                let t = ticks[2 * k + 1].saturating_sub(ticks[2 * k]) as f64 * self.period as f64;
+                (label, kind, Duration::from_nanos(t as u64))
+            })
+            .collect()
+    }
+}
+
+/// The profiler's command buffers, one a pass (M41: a GPU trace tells them
+/// from real frames').
+const PROFILED: wgpu::CommandEncoderDescriptor<'static> = wgpu::CommandEncoderDescriptor {
+    label: Some("profiled"),
+};
 
 use continuum::glam::{DVec3, Mat3, Vec3};
 
@@ -41,9 +163,31 @@ pub struct FrameProfile {
     pub passes: [Duration; 16],
     /// The bake's passes, in order, each submitted and waited for alone,
     /// with their labels (diagnostics; empty labels past the last).
-    pub bake_passes: [(&'static str, Duration); 8],
+    pub bake_passes: [(&'static str, Duration); 16],
     /// Every camera pass, in order, with its entry point (diagnostics).
     pub camera_passes: Vec<(&'static str, Duration)>,
+    /// Whether the times above are GPU times from timestamps around each
+    /// pass of a real frame (M41; where the device has timestamp queries):
+    /// `planning` is then the CPU's time to plan and record the frame (less
+    /// `geometry`), and
+    /// `readback` the display's compute passes (copies, uploads and the
+    /// display's render pass are not timed).
+    /// Otherwise each stage was submitted and waited for alone
+    /// ([`InstancedRenderer::frame_profiled_alone`]) and its wall time
+    /// includes `overhead`.
+    pub gpu_timed: bool,
+    /// Without timestamps: the frame's first submission (moves, clears,
+    /// uploads), waited for, less `overhead`.
+    pub setup: Duration,
+    /// Without timestamps: an empty submission, waited for (median of
+    /// five), the profiler's own cost in each wall time above.
+    pub overhead: Duration,
+    /// Deforming geometry's hardware structures rebuilt for the frame's
+    /// poses (submitted before the frame, then waited for: wall time; M41).
+    pub geometry: Duration,
+    /// The cache's timing mark after the camera passes (one workgroup; its
+    /// interval is mostly its wait behind other passes; M41).
+    pub marks: Duration,
 }
 
 /// How a camera pass is dispatched (see `InstancedRenderer::camera_dispatch`).
@@ -102,14 +246,19 @@ impl Cache {
     /// With movers moved, the stale passes run after the table updates;
     /// with moving lights, the ledger does; either sizes the bake and the
     /// fill.
-    fn encode_bake(&self, encoder: &mut wgpu::CommandEncoder, counts: [u32; 6]) {
-        self.encode_bake_passes(encoder, counts, None, false);
+    fn encode_bake(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        counts: [u32; 6],
+        timer: Option<&PassTimer>,
+    ) {
+        self.encode_bake_passes(encoder, counts, None, false, timer);
     }
 
     /// `encode_bake` for a diagnostic re-bake that keeps the moving lights'
     /// ledger records: pages re-bake on their own lattices (M9 gate 6).
     fn encode_rebake(&self, encoder: &mut wgpu::CommandEncoder, counts: [u32; 6]) {
-        self.encode_bake_passes(encoder, counts, None, true);
+        self.encode_bake_passes(encoder, counts, None, true, None);
     }
 
     /// `encode_bake`'s passes, or with `only`, that one pass alone and
@@ -121,6 +270,7 @@ impl Cache {
         counts: [u32; 6],
         only: Option<usize>,
         keep_ledger: bool,
+        timer: Option<&PassTimer>,
     ) -> Vec<&'static str> {
         let groups = |n: u32| Dispatch::Groups(n.div_ceil(64), 1);
         let slots = |n: u32| {
@@ -289,14 +439,16 @@ impl Cache {
                 continue;
             }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: None,
-                timestamp_writes: if only.is_some() {
-                    None
-                } else if is_cells(label) {
-                    timestamps(set, &ran_cells, k, 4)
-                } else {
-                    timestamps(set, &ran, k, 0)
-                },
+                label: Some(label),
+                timestamp_writes: timer
+                    .and_then(|t| t.compute(label, 0))
+                    .or(if only.is_some() {
+                        None
+                    } else if is_cells(label) {
+                        timestamps(set, &ran_cells, k, 4)
+                    } else {
+                        timestamps(set, &ran, k, 0)
+                    }),
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, *bind, &[]);
@@ -609,6 +761,10 @@ pub struct InstancedRenderer {
     /// and the page bakes (2, 3) (a query set, its resolve buffer, a
     /// readback buffer, nanoseconds a tick), where the device has them.
     m13_timer: Option<(wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer, f32)>,
+    /// The profiler's timestamps around every pass (M41), made on first use.
+    pass_timer: Option<PassTimer>,
+    /// The profiled frame's rebuilds of deforming geometry (wall time).
+    profiled_geometry: Duration,
     cache: Option<Cache>,
     /// The rendered image's size: the target's divided by `scale`.
     width: u32,
@@ -1325,7 +1481,17 @@ impl InstancedRenderer {
             }
         }
         if let Some(hw) = &mut self.hw {
+            // Profiled (M41): the rebuilds' submissions waited for, by the
+            // wall (they carry no timestamps).
+            let profiled = self.pass_timer.as_ref().is_some_and(|t| t.on.get());
+            let start = Instant::now();
             hw.rebuild_geometries(&self.device, &self.queue, &structures);
+            if profiled {
+                self.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .expect("GPU poll failed");
+                self.profiled_geometry = start.elapsed();
+            }
         }
     }
 
@@ -2284,6 +2450,8 @@ impl InstancedRenderer {
             colors,
             m13_work: None,
             m13_timer: None,
+            pass_timer: None,
+            profiled_geometry: Duration::ZERO,
             // (`CONTINUUM_M13_PASSES` in development: a compute pass a
             // dispatch, for per-pass times in a GPU trace.)
             one_pass: pixel_cones
@@ -2972,7 +3140,7 @@ impl InstancedRenderer {
             self.queue
                 .write_buffer(&passes.moved, 0, bytemuck::cast_slice(&rows));
         }
-        passes.encode(&self.queue, encoder, blur, moved);
+        passes.encode(&self.queue, encoder, blur, moved, self.pass_timer.as_ref());
     }
 
     /// Makes and binds depth of field's passes if it is on and they do not
@@ -2999,12 +3167,19 @@ impl InstancedRenderer {
     /// Records depth of field's passes (M20), if on, after the camera's.
     fn encode_dof(&self, encoder: &mut wgpu::CommandEncoder, camera: &Camera) {
         if let (Some(lens), Some(passes)) = (&self.dof, &self.dof_passes) {
-            passes.encode(&self.queue, encoder, camera.vertical_fov_degrees, lens);
+            passes.encode(
+                &self.queue,
+                encoder,
+                camera.vertical_fov_degrees,
+                lens,
+                self.pass_timer.as_ref(),
+            );
         }
     }
 
     /// Camera pass `k` (of `passes`), timed on the GPU where the cache has
     /// timestamps: the first pass writes query 2 as it begins.
+    /// While profiling (M41), the profiler's timestamps replace these.
     fn encode_camera_pass(&self, encoder: &mut wgpu::CommandEncoder, k: usize) {
         let set = self
             .cache
@@ -3030,14 +3205,19 @@ impl InstancedRenderer {
         });
         // Only the first writes (query 2); the display pass ends the span.
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: None,
-            timestamp_writes: page_writes.or(set.filter(|_| k == 0).map(|query_set| {
-                wgpu::ComputePassTimestampWrites {
-                    query_set,
-                    beginning_of_pass_write_index: Some(2),
-                    end_of_pass_write_index: None,
-                }
-            })),
+            label: Some(name),
+            timestamp_writes: self
+                .pass_timer
+                .as_ref()
+                .and_then(|t| t.compute(name, 1))
+                .or(page_writes)
+                .or(set
+                    .filter(|_| k == 0)
+                    .map(|query_set| wgpu::ComputePassTimestampWrites {
+                        query_set,
+                        beginning_of_pass_write_index: Some(2),
+                        end_of_pass_write_index: None,
+                    })),
         });
         self.dispatch_camera(&mut pass, k);
     }
@@ -3138,11 +3318,15 @@ impl InstancedRenderer {
         };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("camera end"),
-            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                query_set: &timer.set,
-                beginning_of_pass_write_index: Some(3),
-                end_of_pass_write_index: None,
-            }),
+            timestamp_writes: self
+                .pass_timer
+                .as_ref()
+                .and_then(|t| t.compute("camera end", 3))
+                .or(Some(wgpu::ComputePassTimestampWrites {
+                    query_set: &timer.set,
+                    beginning_of_pass_write_index: Some(3),
+                    end_of_pass_write_index: None,
+                })),
         });
         pass.set_pipeline(&self.mark);
         pass.dispatch_workgroups(1, 1, 1);
@@ -3228,10 +3412,11 @@ impl InstancedRenderer {
     /// Records the auto-exposure meter (M17) before a display pass, if on:
     /// its adaptation's rate from the time since the last metered frame.
     fn encode_meter(&self, encoder: &mut wgpu::CommandEncoder) {
+        let timer = self.pass_timer.as_ref();
         // Bloom first (M19), from the rendered colours.
         if let Some(b) = &self.bloom {
             self.bloom_passes
-                .encode(&self.queue, encoder, (self.width, self.height), b);
+                .encode(&self.queue, encoder, (self.width, self.height), b, timer);
         }
         let Some(auto) = self.auto_exposure else {
             return;
@@ -3245,8 +3430,14 @@ impl InstancedRenderer {
             _ => 1.0,
         };
         self.metered_at.set(Some(now));
-        self.meter
-            .encode(&self.queue, encoder, (self.width, self.height), &auto, rate);
+        self.meter.encode(
+            &self.queue,
+            encoder,
+            (self.width, self.height),
+            &auto,
+            rate,
+            timer,
+        );
     }
 
     /// Bloom for the display (M19; off here by default), from the next
@@ -3399,7 +3590,14 @@ impl InstancedRenderer {
                 .state
                 .begin_frame(&self.device, self.lighting.as_ref().map(|l| l.resident()));
         }
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        // Labelled so a GPU trace (Instruments) groups its passes by frame
+        // (M41).
+        let label = format!("frame {}", FRAME_LABEL.fetch_add(1, Ordering::Relaxed));
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(&label),
+            });
         if let (Some(pool), Some(cache)) = (&mut self.lighting, &self.cache) {
             let (wanted, pinned) = cache.state.lighting_requests();
             let targets = lit_targets(&self.scene, cache);
@@ -3419,7 +3617,7 @@ impl InstancedRenderer {
                 self.height,
                 camera.vertical_fov_degrees,
             );
-            cache.encode_bake(&mut encoder, counts);
+            cache.encode_bake(&mut encoder, counts, self.pass_timer.as_ref());
         }
         if let (Some(stream), Some(hw)) = (&mut self.stream, &mut self.hw) {
             let targets = stream_targets(&self.scene, self.cache.as_ref());
@@ -3468,12 +3666,16 @@ impl InstancedRenderer {
                 .and_then(|c| c.state.timer.as_ref())
                 .map(|t| &t.set);
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: None,
-                timestamp_writes: set.map(|query_set| wgpu::ComputePassTimestampWrites {
-                    query_set,
-                    beginning_of_pass_write_index: Some(2),
-                    end_of_pass_write_index: None,
-                }),
+                label: Some("camera passes"),
+                timestamp_writes: self
+                    .pass_timer
+                    .as_ref()
+                    .and_then(|t| t.compute("camera passes", 1))
+                    .or(set.map(|query_set| wgpu::ComputePassTimestampWrites {
+                        query_set,
+                        beginning_of_pass_write_index: Some(2),
+                        end_of_pass_write_index: None,
+                    })),
             });
             for k in 0..self.passes.len() {
                 self.dispatch_camera(&mut pass, k);
@@ -3503,6 +3705,9 @@ impl InstancedRenderer {
                 &self.display,
                 &self.display_bind,
                 target,
+                // Not timed: on Apple's GPUs a render pass's timestamps span
+                // from its vertex stage, which starts with the frame, to its
+                // fragments at the end (M41).
                 None,
             );
         }
@@ -3635,10 +3840,79 @@ impl InstancedRenderer {
         self.cache.as_ref().map_or(&[], |c| c.state.log())
     }
 
-    /// [`Self::frame`] split into stages, each submitted and waited for on its
-    /// own, for profiling. The stages' sum exceeds a normal frame by the extra
-    /// synchronization.
+    /// [`Self::frame`], profiled (M41): where the device has timestamp
+    /// queries, a real frame with timestamps around each of its passes (GPU
+    /// times in the frame as it runs: Instruments' trace agrees); otherwise
+    /// [`Self::frame_profiled_alone`].
     pub fn frame_profiled(&mut self, camera: Camera, target: &wgpu::TextureView) -> FrameProfile {
+        if self.pass_timer.is_none()
+            && self
+                .device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
+            self.pass_timer = Some(PassTimer::new(&self.device, &self.queue));
+        }
+        let Some(timer) = &self.pass_timer else {
+            return self.frame_profiled_alone(camera, target);
+        };
+        timer.passes.borrow_mut().clear();
+        timer.on.set(true);
+        self.profiled_geometry = Duration::ZERO;
+        self.wait();
+        let mut profile = FrameProfile {
+            gpu_timed: true,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        self.frame_to(camera, Some(target));
+        profile.geometry = self.profiled_geometry;
+        profile.planning = start.elapsed().saturating_sub(profile.geometry);
+        self.wait();
+        // Its passes carried the profiler's timestamps, not the cache's.
+        if let Some(cache) = &mut self.cache {
+            cache.state.untimed();
+        }
+        let timer = self.pass_timer.as_ref().expect("timer");
+        timer.on.set(false);
+        let mut bake = 0;
+        for (label, kind, took) in timer.read(&self.device, &self.queue) {
+            match kind {
+                0 => {
+                    if bake < 16 {
+                        profile.bake_passes[bake] = (label, took);
+                    }
+                    bake += 1;
+                    profile.bake += took;
+                }
+                1 => {
+                    let k = profile.camera_passes.len();
+                    if k < 12 {
+                        profile.passes[k] = took;
+                    }
+                    if k == 0 {
+                        profile.visibility = took;
+                    } else {
+                        profile.shading += took;
+                    }
+                    profile.camera_passes.push((label, took));
+                }
+                2 => profile.readback += took,
+                _ => profile.marks += took,
+            }
+        }
+        profile
+    }
+
+    /// [`Self::frame`] split into stages, each submitted and waited for on its
+    /// own (wall times), for profiling without timestamps. The stages' sum
+    /// exceeds a normal frame by the extra synchronization (`overhead` a
+    /// submission).
+    pub fn frame_profiled_alone(
+        &mut self,
+        camera: Camera,
+        target: &wgpu::TextureView,
+    ) -> FrameProfile {
         let mut cam = camera_uniform(camera, self.width, self.height, self.radiance);
         cam.right[3] = self.pixel_offset[0];
         cam.up[3] = self.pixel_offset[1];
@@ -3682,8 +3956,21 @@ impl InstancedRenderer {
             cache.state.begin_frame(&self.device, None);
         }
         profile.planning = start.elapsed();
+        // The profiler's own cost a submission (M41): an empty one, waited
+        // for, the median of five.
+        let mut empty: Vec<Duration> = (0..5)
+            .map(|_| {
+                let start = Instant::now();
+                let encoder = self.device.create_command_encoder(&PROFILED);
+                self.queue.submit([encoder.finish()]);
+                self.wait();
+                start.elapsed()
+            })
+            .collect();
+        empty.sort();
+        profile.overhead = empty[2];
         let start = Instant::now();
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&PROFILED);
         self.apply_poses();
         self.apply_moves(&mut encoder);
         self.upload_lag_regions();
@@ -3699,47 +3986,49 @@ impl InstancedRenderer {
         }
         self.queue.submit([encoder.finish()]);
         self.wait();
+        profile.setup = start.elapsed().saturating_sub(profile.overhead);
         // Each bake pass on its own, waited for.
         if let (Some(cache), Some(counts)) = (&self.cache, counts) {
-            let mut none = self.device.create_command_encoder(&Default::default());
-            let labels = cache.encode_bake_passes(&mut none, counts, Some(usize::MAX), false);
+            let mut none = self.device.create_command_encoder(&PROFILED);
+            let labels = cache.encode_bake_passes(&mut none, counts, Some(usize::MAX), false, None);
             for (k, label) in labels.into_iter().enumerate() {
                 let pass_start = Instant::now();
-                let mut encoder = self.device.create_command_encoder(&Default::default());
-                cache.encode_bake_passes(&mut encoder, counts, Some(k), false);
+                let mut encoder = self.device.create_command_encoder(&PROFILED);
+                cache.encode_bake_passes(&mut encoder, counts, Some(k), false, None);
                 self.queue.submit([encoder.finish()]);
                 self.wait();
-                if k < 8 {
-                    profile.bake_passes[k] = (label, pass_start.elapsed());
+                let took = pass_start.elapsed();
+                if k < 16 {
+                    profile.bake_passes[k] = (label, took);
                 }
             }
         }
         profile.bake = start.elapsed();
         for k in 0..self.passes.len() {
             let start = Instant::now();
-            let mut encoder = self.device.create_command_encoder(&Default::default());
+            let mut encoder = self.device.create_command_encoder(&PROFILED);
             self.encode_camera_pass(&mut encoder, k);
             let commands = encoder.finish();
             let submit = Instant::now();
             self.queue.submit([commands]);
             let submitted = submit.elapsed();
             self.wait();
+            let took = start.elapsed();
             if k < 12 {
-                profile.passes[k] = start.elapsed();
+                profile.passes[k] = took;
             }
-            profile.camera_passes.push((
-                self.pass_names.get(k).copied().unwrap_or(""),
-                start.elapsed(),
-            ));
+            profile
+                .camera_passes
+                .push((self.pass_names.get(k).copied().unwrap_or(""), took));
             if k == 0 {
-                profile.visibility = start.elapsed();
+                profile.visibility = took;
                 profile.visibility_submit = submitted;
             } else {
-                profile.shading += start.elapsed();
+                profile.shading += took;
             }
         }
         let start = Instant::now();
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&PROFILED);
         if let Some(cache) = &mut self.cache {
             // Split into submissions, its GPU timings would mislead the bake
             // budget.
@@ -3819,7 +4108,7 @@ impl InstancedRenderer {
         for part in pages.chunks(chunk) {
             let counts = cache.state.upload_rebake_bounce(&self.queue, part);
             let mut encoder = device.create_command_encoder(&Default::default());
-            cache.encode_bake(&mut encoder, counts);
+            cache.encode_bake(&mut encoder, counts, None);
             self.queue.submit([encoder.finish()]);
             device
                 .poll(wgpu::PollType::wait_indefinitely())
@@ -3927,7 +4216,7 @@ impl InstancedRenderer {
             let counts = cache.state.upload_rebake(&self.queue, part);
             let mut encoder = device.create_command_encoder(&Default::default());
             cache.state.encode_clear(&mut encoder);
-            cache.encode_bake(&mut encoder, counts);
+            cache.encode_bake(&mut encoder, counts, None);
             self.queue.submit([encoder.finish()]);
             device
                 .poll(wgpu::PollType::wait_indefinitely())
@@ -4132,7 +4421,7 @@ impl InstancedRenderer {
             let counts = cache.state.upload_rebake(&self.queue, part);
             let mut encoder = device.create_command_encoder(&Default::default());
             cache.state.encode_clear(&mut encoder);
-            cache.encode_bake(&mut encoder, counts);
+            cache.encode_bake(&mut encoder, counts, None);
             self.queue.submit([encoder.finish()]);
             device
                 .poll(wgpu::PollType::wait_indefinitely())

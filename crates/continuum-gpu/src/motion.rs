@@ -182,6 +182,7 @@ impl MotionPasses {
         encoder: &mut wgpu::CommandEncoder,
         blur: &MotionBlur,
         movers_moved: bool,
+        timer: Option<&crate::instanced::PassTimer>,
     ) {
         let Some([prepare, dilate, gather]) = &self.binds else {
             return;
@@ -201,7 +202,7 @@ impl MotionPasses {
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("motion blur"),
-            timestamp_writes: None,
+            timestamp_writes: timer.and_then(|t| t.compute("motion blur", 2)),
         });
         pass.set_pipeline(&self.prepare);
         pass.set_bind_group(0, prepare, &[]);

@@ -358,6 +358,7 @@ impl DofPasses {
         encoder: &mut wgpu::CommandEncoder,
         vertical_fov_degrees: f32,
         lens: &DepthOfField,
+        timer: Option<&crate::instanced::PassTimer>,
     ) {
         let Some(binds) = &self.binds else { return };
         let (w, h) = self.size;
@@ -379,7 +380,7 @@ impl DofPasses {
         encoder.clear_buffer(&self.hl_count, 0, None);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("depth of field"),
-            timestamp_writes: None,
+            timestamp_writes: timer.and_then(|t| t.compute("depth of field", 2)),
         });
         pass.set_pipeline(&self.prepare);
         pass.set_bind_group(0, &binds.prepare, &[]);

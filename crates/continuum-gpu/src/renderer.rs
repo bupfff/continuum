@@ -473,8 +473,9 @@ impl Renderer {
         self.inner.frame(camera, target);
     }
 
-    /// Diagnostics: [`Renderer::render`] with each pass submitted and
-    /// waited for alone, timed.
+    /// Diagnostics: [`Renderer::render`] with GPU timestamps around each
+    /// pass (M41; without timestamp queries, each pass submitted and waited
+    /// for alone, timed by the wall).
     #[doc(hidden)]
     pub fn render_profiled(
         &mut self,
