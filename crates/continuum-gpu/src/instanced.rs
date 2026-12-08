@@ -511,7 +511,7 @@ struct Cache {
 /// What [`InstancedRenderer::verify_cache`] found: resident pages that
 /// shading may read, their values (texels × channels), and how many of
 /// those changed when re-baked from scratch, and by how much at most.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CacheCheck {
     /// Resident pages shading may read.
     pub pages: u32,
@@ -521,6 +521,16 @@ pub struct CacheCheck {
     pub differing: u64,
     /// The largest change.
     pub largest: f32,
+    /// Values that changed by more than a tenth of the largest, per
+    /// channel (each light, then the sky; M43).
+    pub large_by_channel: Vec<u64>,
+    /// Pages holding such a value (M43): slot and page key (geometry,
+    /// chart and mip, page).
+    pub large_pages: Vec<(u32, [u32; 3])>,
+    /// Resident pages per stale-pass mark (0: shown and checked; 1 invalid
+    /// or re-baking, 2 set aside, 3 its sky the guess, 4 deferred, 5 held,
+    /// others counted at 6; M43).
+    pub marked: [u32; 7],
 }
 
 /// What [`InstancedRenderer::verify_bounce`] found (M22): resident pages'
@@ -1599,6 +1609,7 @@ impl InstancedRenderer {
                     mask: all,
                     own: all,
                     slice: None,
+                    deforms: movers.deforming[k],
                 });
                 continue;
             }
@@ -1663,6 +1674,7 @@ impl InstancedRenderer {
                 // pages at once.
                 own: 0,
                 slice: Some((c.slice, c.slices)),
+                deforms: true,
             });
             asked = asked.max(c.slices);
             c.slice += 1;
@@ -4240,6 +4252,7 @@ impl InstancedRenderer {
         let marks = cache.state.read_buffer(device, 62);
         let used = cache.state.read_buffer(device, 40);
         let pages = cache.state.readable_pages(bytemuck::cast_slice(&marks));
+        let marked = cache.state.resident_marks(bytemuck::cast_slice(&marks));
         let chunk = cache.state.rebake_chunk();
         for part in pages.chunks(chunk) {
             let counts = cache.state.upload_rebake(&self.queue, part);
@@ -4272,6 +4285,23 @@ impl InstancedRenderer {
                     check.differing += 1;
                     check.largest = check.largest.max((before[k] - after[k]).abs());
                 }
+            }
+        }
+        check.marked = marked;
+        check.large_by_channel = vec![0; channels];
+        for &slot in &pages {
+            let first = slot as usize * per_page;
+            let mut large = false;
+            for k in first..first + per_page {
+                if (before[k] - after[k]).abs() > 0.1 * check.largest {
+                    check.large_by_channel[(k - first) % channels] += 1;
+                    large = true;
+                }
+            }
+            if large {
+                check
+                    .large_pages
+                    .push((slot, cache.state.slot_key_of(slot)));
             }
         }
         check

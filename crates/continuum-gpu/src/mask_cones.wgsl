@@ -4477,6 +4477,11 @@ fn world_box(m: u32, lo: vec3<f32>, hi: vec3<f32>) -> Box3 {
                            dot(abs(xforms[4u * x + 2u].xyz), e)) * s;
         b = Box3(wc - we, wc + we);
     }
+    return pad_apex(b);
+}
+
+// Box `b` padded by the apex offset and rounding.
+fn pad_apex(b: Box3) -> Box3 {
     let far = max(max(abs(b.lo), abs(b.hi)), vec3<f32>(1.0));
     let pad = 2.0 * surface_offset(length(far)) + 1e-5 * max(far.x, max(far.y, far.z));
     return Box3(b.lo - vec3<f32>(pad), b.hi + vec3<f32>(pad));
@@ -4524,6 +4529,30 @@ fn boxes_meet(a: Box3, b: Box3) -> bool {
 // Entry `i` of `moved` and the next as a box.
 fn moved_box(i: u32) -> Box3 {
     return Box3(moved[i].xyz, moved[i + 1u].xyz);
+}
+
+// The top bit of a moved entry's own-lights word: the object deforms (M43).
+const MOVED_DEFORMS: u32 = 0x80000000u;
+
+// The box the stale pass tests object `m`'s page with (`page`: its box,
+// `world_box`). A deforming object's pages keep the boxes of its geometry
+// as loaded (`page_bounds`), not posed (M43): the stale pass passed over
+// pages on a posed character whose texels a pose had carried out of their
+// box (BrainStem after one moving frame: 1.5% of its settled image stale,
+// its own shadows from before the pose). Moved this frame, such a page
+// takes its object's box now instead, which holds its texels.
+fn stale_page_box(m: u32, page: Box3) -> Box3 {
+    let lights_n = vc.sky.z;
+    if (vc.movers.x == 0u || moved[2u * lights_n].w == 0.0) { return page; }
+    let first = 2u * lights_n + 2u;
+    let stride = 4u + 4u * lights_n;
+    for (var k = 0u; k < vc.movers.x; k++) {
+        let e = first + k * stride;
+        if (bitcast<u32>(moved[e].w) == m && (bitcast<u32>(moved[e + 2u].w) & MOVED_DEFORMS) != 0u) {
+            return pad_apex(moved_box(e + 2u));
+        }
+    }
+    return page;
 }
 
 // Whether a cone toward light `l` from anywhere in box `p` (of the page in
@@ -5145,7 +5174,7 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (visible) { atomicAdd(&mover_stats[2], 1u); }
     let lo = bitcast<vec3<f32>>(slot_info[3u * s + 1u].xyz);
     let hi = bitcast<vec3<f32>>(slot_info[3u * s + 2u].xyz);
-    let page = world_box(m, lo, hi);
+    let page = stale_page_box(m, world_box(m, lo, hi));
     let lights_n = vc.sky.z;
     let first = 2u * lights_n + 2u;
     let stride = 4u + 4u * lights_n;
@@ -5155,33 +5184,45 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
     // mover's shadow on it: invalid.
     if (mark == DEFERRED) {
         atomicAdd(&mover_stats[24], 1u);
-        if (!visible) {
-            // Out of view: invalid if a rigid mover's shadow reaches it;
-            // while objects move, kept (its light may lag; re-baked once in
-            // view); at rest, re-baked as those in view if the frame has
-            // room (M38: bounce rays read pages out of view, and re-baked
-            // only once a gather had read them, the leak scene's crate
-            // gathered its bounce light twice).
-            if (!lag_only(page)) {
-                mark_invalid(s);
-                return;
-            }
-            if (vc.movers.x != 0u) { return; }
+        // Out of view: invalid if a rigid mover's shadow reaches it; while
+        // objects move, kept (its light may lag; re-baked once in view); at
+        // rest, re-baked as those in view if the frame has room (M38:
+        // bounce rays read pages out of view, and re-baked only once a
+        // gather had read them, the leak scene's crate gathered its bounce
+        // light twice).
+        if (!visible && !lag_only(page)) {
+            mark_invalid(s);
+            return;
         }
-        // Its sky charged as any page's (a page invalidated there is done).
+        // Its sky every frame, as any page's (M43): the whole re-bake below
+        // takes its lights alone, so a sky changed while it waited stayed
+        // stale (BrainStem: every stale value after its motion, 0.39% of
+        // the settled image, in the skies of pages deferred meanwhile). The
+        // exact test lists it (in view) or marks it changed (out of view,
+        // listed before the re-bake); the charge invalidates it out of view.
         let known_sky = bitcast<u32>(sky_ledger[2u * s + 1u].w) != 0u;
         if (vc.sky.y == 1u && known_sky) {
-            // Under the exact test no charge is kept: a page deferred with
-            // its sky changed (out of view) is listed.
             if (exact_sky()) {
-                if (sky_ledger[2u * s].w == 2.0) {
-                    list_sky(s, false);
-                    // No room in the list yet: kept, listed later.
-                    if (sky_ledger[2u * s].w == 2.0) { return; }
+                if (vc.movers.x != 0u && sky_ledger[2u * s].w == 0.0 && may_block_sky(page)) {
+                    if (visible) { atomicAdd(&mover_stats[16], 1u); }
+                    let c = atomicAdd(&mover_stats[4], 1u);
+                    if (c < arrayLength(&candidates)) {
+                        candidates[c] = vec2<u32>(s | CAND_SKY | select(0u, CAND_VISIBLE, visible), NONE);
+                    } else {
+                        sky_changed(s, visible);
+                    }
                 }
             } else if (!charge_sky(s, info.xyz, lo, hi, page, visible)) {
                 return;
             }
+        }
+        if (!visible && vc.movers.x != 0u) { return; }
+        // Under the exact test, a page deferred with its sky changed (out
+        // of view) is listed first.
+        if (vc.sky.y == 1u && known_sky && exact_sky() && sky_ledger[2u * s].w == 2.0) {
+            list_sky(s, false);
+            // No room in the list yet: kept, listed later.
+            if (sky_ledger[2u * s].w == 2.0) { return; }
         }
         let count = PAGE_TEXELS * lights_n;
         var entry = NONE;
@@ -5221,7 +5262,7 @@ fn vc_stale(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var k = 0u; k < vc.movers.x; k++) {
             if (bitcast<u32>(moved[first + k * stride].w) == m) {
                 own = true;
-                own_mask = bitcast<u32>(moved[first + k * stride + 2u].w);
+                own_mask = bitcast<u32>(moved[first + k * stride + 2u].w) & ~MOVED_DEFORMS;
             }
         }
     }

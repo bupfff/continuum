@@ -72,6 +72,9 @@ pub(crate) struct Moved {
     /// slice its slot gives, slot mod slices, so slices split the pages
     /// evenly and each page lies in one).
     pub slice: Option<(u32, u32)>,
+    /// Deforming geometry (M43): its pages' boxes are the geometry's as
+    /// loaded, not posed, so the stale pass takes its box now for them.
+    pub deforms: bool,
 }
 
 /// The most frames a light's lighting near a deforming object may lag its
@@ -3459,10 +3462,12 @@ impl VirtualCache {
     /// pages are passed over with a few box tests.
     ///
     /// Layout (vec4s): per light its union's lo and hi; the moved boxes'
-    /// union's lo and hi; then per object: old lo (with the object's index
-    /// as bits in w), old hi (with a stable index among movers as bits in
-    /// w, for the sky ledger), new lo, new hi, and per light the old and new
-    /// shadow regions' lo and hi.
+    /// union's lo (w: 1 if a mover deforms) and hi; then per object: old lo
+    /// (with the object's index as bits in w), old hi (with a stable index
+    /// among movers as bits in w, for the sky ledger), new lo (with the
+    /// lights its own pages re-bake for, and the top bit if it deforms),
+    /// new hi (with its slice), and per light the old and new shadow
+    /// regions' lo and hi.
     pub(crate) fn set_moved(
         &mut self,
         moved: &[Moved],
@@ -3492,8 +3497,9 @@ impl VirtualCache {
             let id = *self.mover_ids.entry(m.object).or_insert(next);
             entries.push(v4(old.0, f32::from_bits(m.object)));
             entries.push(v4(old.1, f32::from_bits(id)));
-            // The lights whose lighting this move updates (M12 gate 2).
-            entries.push(v4(new.0, f32::from_bits(m.own)));
+            // The lights whose lighting this move updates (M12 gate 2), and
+            // whether it deforms (the top bit, M43).
+            entries.push(v4(new.0, f32::from_bits(m.own | (m.deforms as u32) << 31)));
             entries.push(v4(
                 new.1,
                 f32::from_bits(m.slice.map_or(0, |(k, n)| k | (n.max(1) << 16))),
@@ -3530,7 +3536,9 @@ impl VirtualCache {
             self.moved.push(v4(u.0, 0.0));
             self.moved.push(v4(u.1, 0.0));
         }
-        self.moved.push(v4(all.0, 0.0));
+        // The union's w: 1 if a mover deforms (M43).
+        let deforms = moved.iter().any(|m| m.deforms);
+        self.moved.push(v4(all.0, if deforms { 1.0 } else { 0.0 }));
         self.moved.push(v4(all.1, 0.0));
         self.moved.extend(entries);
         self.moved_count = moved.len() as u32;
@@ -3593,6 +3601,18 @@ impl VirtualCache {
         (0..self.options.pages)
             .filter(|&s| self.slot_key[s as usize][0] != EMPTY && marks[s as usize] == 0)
             .collect()
+    }
+
+    /// Diagnostics (M43): resident pages per stale-pass mark (6: any
+    /// other).
+    pub(crate) fn resident_marks(&self, marks: &[u32]) -> [u32; 7] {
+        let mut counts = [0; 7];
+        for s in 0..self.options.pages {
+            if self.slot_key[s as usize][0] != EMPTY {
+                counts[(marks[s as usize] as usize).min(6)] += 1;
+            }
+        }
+        counts
     }
 
     /// Diagnostics: the frame counter (the last frame's, as the shaders

@@ -42,6 +42,19 @@ fn main() {
             let view = target(&r, (W, H));
             case.pose(&mut r, 0.0);
             let settled = settle(&mut r, case.camera, &view, 30.0, |_, _, _| {});
+            // `VERIFY=1`: the cache checked once settled before the motion
+            // too (a control: stale pages there are not the motion's).
+            if std::env::var_os("VERIFY").is_some() {
+                let check = r.verify_cache();
+                let mut by = std::collections::BTreeMap::new();
+                for &(_, k) in &check.large_pages {
+                    *by.entry((k[0], k[1] >> 24)).or_insert(0u32) += 1;
+                }
+                println!(
+                    "  verify before the motion: pages {} differing {} largest {:.4}; by channel {:?}; by (object, mip) {by:?}",
+                    check.pages, check.differing, check.largest, check.large_by_channel
+                );
+            }
             let mut geometry = Vec::new();
             let mut periods = Vec::new();
             for k in 0..frames {
@@ -59,9 +72,61 @@ fn main() {
                 periods.push(t.elapsed().as_secs_f64() * 1e3);
             }
             let stop = case.camera_at(1.0);
+            // `VERIFY=2`: the cache checked as soon as the deforming
+            // lighting has caught up after the motion, before settling (its
+            // re-bake leaves the pages current, so the check after settling
+            // shows only what settling left stale).
+            if std::env::var("VERIFY").is_ok_and(|v| v == "2") {
+                let mut frames = 0;
+                while frames < 600 {
+                    r.render(stop, &view);
+                    r.wait();
+                    frames += 1;
+                    if !r.stats().unwrap_or_default().lagging && frames > 4 {
+                        break;
+                    }
+                }
+                let check = r.verify_cache();
+                let mut by = std::collections::BTreeMap::new();
+                for &(_, k) in &check.large_pages {
+                    *by.entry((k[0], k[1] >> 24)).or_insert(0u32) += 1;
+                }
+                println!(
+                    "  verify once caught up ({frames} frames): marks {:?} differing {} largest {:.4}; by channel {:?}; by (object, mip) {by:?}",
+                    check.marked, check.differing, check.largest, check.large_by_channel
+                );
+            }
             let again = settle(&mut r, stop, &view, 30.0, |_, _, _| {});
-            let image = r.read_colors();
+            let mut image = r.read_colors();
             let st = r.stats().unwrap_or_default();
+            // `VERIFY=1`: re-bakes every page the cache may show, reports
+            // what changed, and takes the image after one more frame.
+            if std::env::var_os("VERIFY").is_some() {
+                let check = r.verify_cache();
+                println!(
+                    "  verify: marks {:?} pages {} differing {} largest {:.4}; large by channel {:?}; pages {:?}",
+                    check.marked,
+                    check.pages,
+                    check.differing,
+                    check.largest,
+                    check.large_by_channel,
+                    &check.large_pages[..check.large_pages.len().min(12)]
+                );
+                // Per object and mip: how many such pages.
+                let mut by = std::collections::BTreeMap::new();
+                for &(_, k) in &check.large_pages {
+                    *by.entry((k[0], k[1] >> 24)).or_insert(0u32) += 1;
+                }
+                println!("  stale pages by (object, mip): {by:?}");
+                r.render(stop, &view);
+                r.wait();
+                let after = r.read_colors();
+                println!(
+                    "  image after the re-bake against before: {:.3}%",
+                    100.0 * clamped_rmse(&halve(&after), &halve(&image))
+                );
+                image = after;
+            }
             println!(
                 "  at settled: deferred {} missed {} lagging {} lag {} stale_pass {} resident {}",
                 st.deferred,

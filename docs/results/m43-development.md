@@ -70,6 +70,49 @@ spuriously, did not retry (a page in view could keep stale light with no
 mark); retried now, two more pairs still differed by 0.110% and 0.258%.
 Left for later.
 
+## The stale light found: two holes in the stale pass (not the refit)
+
+`verify_cache` (every page shading may read, re-baked from scratch and
+compared) now reports the values that changed by more than a tenth of the
+largest, per channel, the pages holding them, and resident pages per mark;
+`m43_dev`'s `VERIFY=1` checks after settling before and after the motion,
+`VERIFY=2` also as soon as the lighting has caught up after it. Before the
+motion every page matched (0 values differing). After it:
+
+| BrainStem, side A, settled after the motion | differing values | image change on re-bake |
+|---|---|---|
+| 1 moving frame | 2,520 | 1.490% |
+| 10 moving frames | 5,556 | 3.668% |
+| 120 moving frames | 8,584–12,744 | 0.258–0.384% |
+
+- **Posed pages kept their boxes as loaded.** A page's box (`page_bounds`)
+  comes from its geometry's cells as loaded, not posed, so the stale pass's
+  page test passed over pages on a posed character whose texels a pose had
+  carried out of their box: they kept their own shadows from before the
+  pose (largest change 1.0). A moved deforming object now flags its entry
+  (`Moved::deforms`, the own-lights word's top bit), and its pages take
+  its box now in `vc_stale` (`stale_page_box`); the texel test, which uses
+  each texel's posed apex, then decides. After 1 moving frame 1.490% →
+  0.002%, after 10 3.668% → 0.030%; after 120 still 0.331%, on the ground
+  under its feet.
+- **A deferred page's sky went untested.** The rest was all in the sky
+  channel (the first split read the pool as channel-major and blamed both:
+  it interleaves channels per texel). Checked as soon as the lighting had
+  caught up, 9,313–9,412 pages were deferred; after settling every mark was
+  clear and 1,005 sky values stale. The exact sky test (M38) skipped pages
+  with a mark, and a deferred page's whole re-bake takes its lights alone,
+  so a sky the motion changed while a page waited stayed stale. A deferred
+  page's sky is now tested every frame while objects move, as any page's
+  (listed in view, marked changed out of view and listed before its
+  re-bake; under the charge, charged).
+
+With both, BrainStem after 120 moving frames settles to exactly the re-baked
+cache on both sides (0 values differing, the image 0.000% on re-bake), and
+B's settled image is 0.002% from A's (0.250–0.561% before). Moving median
+A 44.05 ms, B 35.00 ms (one run each); settling again after the motion
+478 and 327 frames (8.6, 7.5 s; 306–377 frames, 7.6–8.1 s before, one run
+each). Shader and pipeline tests pass; the smoke run 0 failed (2.3 min).
+
 ## Rehearsal 1
 
 1.2 min. Criterion 1 passed (BrainStem's structures 10.97 → 2.12 ms,
