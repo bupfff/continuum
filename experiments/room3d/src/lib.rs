@@ -9,6 +9,7 @@ pub mod penumbra;
 pub mod rocks;
 pub mod scorecard;
 pub mod showcase;
+pub mod stress;
 pub mod textured;
 
 use continuum::bvh::Bvh;

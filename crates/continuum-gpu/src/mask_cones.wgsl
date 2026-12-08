@@ -651,6 +651,9 @@ var<private> last_full: bool = false;
 // (sun cones, whose tiny bins rarely hold two partial occluders), or as
 // independent occluders, 1 − Π(1 − c) (sky cones, whose 11° bins often do).
 var<private> independent_occluders: bool = false;
+// Walk the nearer child first (light cones, M5 gate 6); sky cones and the
+// M13 diagnostic keep a fixed order.
+var<private> near_first: bool = true;
 
 // Diagnostics (`KernelOptions::count_work`): the work a thread's cones did.
 // work_a: object nodes tested, object nodes splatted, meshes entered,
@@ -903,6 +906,7 @@ fn light_cone_sphere(apex: vec3<f32>, r: LightRect) -> LightCone {
     var out: LightCone;
     out.ok = false;
     prefilter_bins = light.params.x;
+    independent_occluders = LIGHT_INDEPENDENT;
     let to_center = r.corner.xyz - apex;
     let d = length(to_center);
     let radius = r.edge_u.x;
@@ -977,6 +981,7 @@ fn light_cone_rect(apex: vec3<f32>, r: LightRect) -> LightCone {
     out.ok = false;
     // Light cones prefilter at the light's threshold (sky cones set theirs).
     prefilter_bins = light.params.x;
+    independent_occluders = LIGHT_INDEPENDENT;
     let corner0 = r.corner.xyz;
     let edge_u = r.edge_u.xyz;
     let edge_v = r.edge_v.xyz;
@@ -1050,6 +1055,11 @@ override WIDE_EXTENT: f32 = 8.0;
 // light cones"): past it the cone stops, and its light counts as blocked. A guard against cones that would take milliseconds (receivers
 // near a large light's plane), far above what other cones walk.
 override LIGHT_CONE_CAP: u32 = 4096u;
+// Light cones combine meshes as independent occluders, as sky cones do
+// (M40): the maximum, kept per bin before, let thin objects covering
+// different parts of a bin through (2 cm bars 47% brighter than Cycles;
+// 4,096 small cubes 3.6% → 0.9%). False: the maximum (a diagnostic).
+override LIGHT_INDEPENDENT: bool = true;
 // The same for a cone whose window is wider than WIDE_EXTENT in the light's
 // plane: a long walk is one invocation's serial work, so a few such cones
 // set a frame's length however few are baked.
@@ -1198,14 +1208,14 @@ fn scene_coverage_if(on: bool, c: Cone, i: u32, cov: ptr<function, array<f32, 64
                     add_mesh_coverage_if(descend && items[k] != skip_object, c, items[k], cov, full, i, sp);
                 }
             } else {
-                // Nearest child first along the cone when meshes combine by
-                // the maximum (light cones): the result does not depend on the
-                // order, and an occluded cone fills every bin, and stops,
-                // sooner (M5 gate 6). Sky cones keep a fixed order, as their
-                // products would round differently.
+                // Nearest child first along light cones: an occluded cone
+                // fills every bin, and stops, sooner (M5 gate 6); the
+                // result does not depend on the order but for rounding.
+                // Sky cones keep a fixed order, as their products would
+                // round differently.
                 var near = node.info.x;
                 var far = node.info.x + 1u;
-                if (!independent_occluders) {
+                if (near_first) {
                     let a = nodes[near];
                     let b = nodes[far];
                     // Along the cone's true axis (a light cone's forward axis is
@@ -1491,9 +1501,13 @@ fn sky_face_coverage(face: SkyFace, cov: ptr<function, array<f32, 64>>) {
     for (var b = 0u; b < BINS; b++) { (*cov)[b] = 0.0; }
     var full = 0u;
     // params.w bit 1: combine by the maximum instead (a diagnostic).
+    // (The walk's settings restored after: a light cone may be walked next.)
+    let was = independent_occluders;
     independent_occluders = (u32(light.params.w) & 1u) == 0u;
+    near_first = !independent_occluders;
     if (u32(light.params.z) != 2u) { scene_coverage_if(face.above, face.c, 0u, cov, &full); }
-    independent_occluders = false;
+    independent_occluders = was;
+    near_first = true;
 }
 
 // Irradiance per unit sky radiance through a face with coverage `cov`.
@@ -8605,6 +8619,7 @@ fn render_cones(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_in
     if (u32(light.params.z) == 10u) {
         prefilter_bins = light.params.x;
         independent_occluders = true;
+        near_first = false;
         skip_object = 0u;
         var cov: array<f32, 64>;
         for (var b = 0u; b < 64u; b++) { cov[b] = 0.0; }

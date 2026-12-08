@@ -106,6 +106,7 @@ pub struct MaskConeKernel {
     prefilter: std::cell::Cell<f32>,
     sky: std::cell::Cell<Vec3>,
     sky_max: std::cell::Cell<bool>,
+    light_max: std::cell::Cell<bool>,
     sky_prefilter: std::cell::Cell<f32>,
     sky_horizon_cull: std::cell::Cell<bool>,
     sky_object_frame: std::cell::Cell<bool>,
@@ -1259,6 +1260,7 @@ impl MaskConeKernel {
             prefilter: std::cell::Cell::new(0.0),
             sky: std::cell::Cell::new(Vec3::ZERO),
             sky_max: std::cell::Cell::new(false),
+            light_max: std::cell::Cell::new(false),
             sky_prefilter: std::cell::Cell::new(1.0),
             sky_horizon_cull: std::cell::Cell::new(true),
             sky_object_frame: std::cell::Cell::new(false),
@@ -1295,6 +1297,7 @@ impl MaskConeKernel {
             ("WIDE_EXTENT", self.wide_extent.get() as f64),
             ("LIGHT_CONE_CAP", self.light_cone_cap.get() as f64),
             ("WIDE_CONE_CAP", self.wide_cone_cap.get() as f64),
+            ("LIGHT_INDEPENDENT", flag(!self.light_max.get())),
         ];
         let module = if name.starts_with("hw_") {
             assert!(self.ray_queries, "no ray queries on this device");
@@ -1370,6 +1373,7 @@ impl MaskConeKernel {
             ("WIDE_EXTENT", self.wide_extent.get() as f64),
             ("LIGHT_CONE_CAP", self.light_cone_cap.get() as f64),
             ("WIDE_CONE_CAP", self.wide_cone_cap.get() as f64),
+            ("LIGHT_INDEPENDENT", flag(!self.light_max.get())),
         ];
         let pipeline = self
             .device
@@ -1665,6 +1669,16 @@ impl MaskConeKernel {
     #[doc(hidden)]
     pub fn set_sky_combination_max(&self, on: bool) {
         self.sky_max.set(on);
+    }
+
+    /// Diagnostic: light cones combine coverage across meshes by the
+    /// maximum, as before M40, instead of as independent occluders (the
+    /// default since M40: the maximum let several thin objects sharing a
+    /// bin through, 47% brighter than Cycles under 2 cm bars). For
+    /// pipelines built after the call.
+    #[doc(hidden)]
+    pub fn set_light_combination_max(&self, on: bool) {
+        self.light_max.set(on);
     }
 
     /// The prefilter set with [`Self::set_prefilter`].
