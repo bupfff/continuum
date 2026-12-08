@@ -1943,7 +1943,7 @@ Synthesis:
 
 ## 3.6 Where we stand (updated 2026-11-15, fourteenth session, after M15 G1)
 
-**Since M15, in brief (2026-12-07, after M38 G2).** The rest of this
+**Since M15, in brief (2026-12-07, after M40 G1).** The rest of this
 section is as of M15; details live in `docs/results/`.
 - **Phase 1 (the basics):** bounce light on by default (two bounces and
   the rest estimated: the closed room 46.6% → 5.8% from Cycles),
@@ -1957,7 +1957,10 @@ section is as of M15; details live in `docs/results/`.
   settle exactly (within 0.29%), in 0.001–0.61× a cold start, with every
   frame under 100 ms and none worse than the image before the edit; but
   two local edits spread through bounce light and take 0.32× and 0.41×
-  against 0.25×, in both gates.
+  against 0.25×, in both gates. P3 (M40) the stress suite: overlap and
+  grazing cost little (1.34×, 1.16×); dense sub-bin clutter 208× and 6.4%
+  from Cycles; light cones now combine objects as independent occluders
+  (clutter 47% → 6.4%, scorecard unchanged).
   P2 (M39) done: each frame's error against every bounce with a 95% bound
   (G1, held 24 of 25 against Cycles); a bake that stops at ε (G2: 0 of 13
   stops above ε, failed only on a met frame's cost at 1280×720); and
@@ -2366,8 +2369,8 @@ environments are a fine niche).
 | Question | Have | Gap |
 |---|---|---|
 | Persistence against recomputing, stage by stage | Movers 1.06–1.09× a still frame; cache equals a recompute (M9 G1); `--no-cache` exists | No head-to-head against a recompute baseline, per stage |
-| Visibility's worst case (dense, thin, grazing, overlapping) | Cones capped at 4,096 visits after 13 ms (M5 G14); foliage (M32) | No sweep of cost against density or overlap |
-| Invalidation under change (movers, lights, doors, destruction, several bounces) | Rigid movers exact (0.84% of pages a frame); moving lights on a lattice (M9 G6); free re-colouring | Doors, deletion, bounce under motion (cells static only); worst case per edit |
+| Visibility's worst case (dense, thin, grazing, overlapping) | Swept (M40 G1): overlap 1.34× over 64 layers, grazing 1.16× down to 7.5°; dense sub-bin clutter 208× over 64 to 262,144 cubes, 0.2% → 6.4% from Cycles; side-by-side bars 17.5% | Sub-bin coverage masks; aggregate occlusion prefiltered with a stated error |
+| Invalidation under change (movers, lights, doors, destruction, several bounces) | Rigid movers exact (0.84% of pages a frame); moving lights on a lattice (M9 G6); free re-colouring; nine edits (M38); one mover 0.06× a cold start, but 64 of 4,096 cubes 1.30× (M40 G1: deferred pages re-bake fine, a cold start coarse first) | A restart or a coarse-first catch-up after moves that leave most of the view deferred |
 | Convergence after a change | Time to accuracy in the scorecard (E2) | Per edit |
 | A defensible error model | A 95% bound per frame from probes, every bounce (M39 G1: held in 24 of 25 checks against Cycles, 0.87–1.21×); it stops the work (G2: 0 of 13 stops above ε, work 0.43–0.60×) and decides to start over after a large edit (G3: large edits 0.44×) | Reflections and the shown surface not probed; ε near the settled error saves little (E2 0.94×); a restart drops the whole cache, not the edited region |
 | Streaming with off-screen influence | Certified (M14 G5–G7: 36,864 rocks, shadows within a 12 m margin) | Mostly done |
@@ -2393,7 +2396,9 @@ conversation):
   the work (M30's dial).
 - **P3, a stress suite:** visibility cost against density and overlap;
   worst-case invalidation; published as curves, including where it gets
-  expensive.
+  expensive. *Done 2026-12-07* (M40 G1 failed 3 of 6, `m40-gate1.md`):
+  overlap and grazing cheap, dense sub-bin clutter expensive and inexact,
+  many movers slower than starting over.
 - **P4, a cost breakdown per stage** for every scorecard scene (the
   profiling exists).
 - **P5, NVIDIA hardware** when funded.
@@ -2418,26 +2423,25 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-07, after M38 gate 2; v0.3.2 + M35–M39).**
+**Start here (updated 2026-12-07, after M40 gate 1; v0.3.2 + M35–M40).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
-  (§3.9). P1 (M38) parked after G2: nine edits settle exactly (within
-  0.29%), every frame under 100 ms and none worse than the image before
-  the edit (pixels without a page guessed by rays), but E1 and E8, local
-  in geometry and broad in bounce light, take 0.32× and 0.41× a cold start
-  against 0.25× (twice). P2 (M39) done: the bound with every bounce,
-  `error_stop`, `error_direct`.
-- **Next:** (1) P3, the stress suite; (2) P4, the cost per stage; (3) P1's
-  levers if taken up again: propagate a change in light instead of
-  gathering it again (incremental radiosity: Chen 1990, Drettakis and
-  Sillion 1997; not checked here), retry second-bounce samples only where
-  a hit's light changed, restart only the edited region.
-- **Pitfalls:** Sponza's frames vary 49–84 ms at the same bake work; E8's
-  worst, 95 ms, sits 5 ms under the bar (`frame_ceiling_ms`, 80). Probe
-  pixels follow the frame counter, yet runs differ: set ε in the
-  configuration it runs. Evicting pages must clear the GPU's `slot_stale`
-  marks. `cargo fmt --all` (twice), clippy, `smoke` after shader changes;
-  a GPU hang logs the user out.
+  (§3.9). P1 (M38) parked: edits exact, no broken frames, but local edits
+  that spread through bounce light miss 0.25×. P2 (M39) done. P3 (M40)
+  done, failing 3 of 6: overlap and grazing cheap; dense sub-bin clutter
+  208× (64 → 262,144 cubes) and 6.4% from Cycles; side-by-side bars 17.5%;
+  64 movers 1.30× a cold start. Light cones now combine objects as
+  independent occluders.
+- **Next:** (1) P4, the cost per stage; (2) M40's levers: aggregate
+  occlusion prefiltered with a stated error (density), sub-bin coverage
+  masks (A-buffer style: bars), a restart after moves that leave most of
+  the view deferred; (3) P1's levers (propagating a change).
+- **Pitfalls:** a fixed bake budget in a costly scene makes frames of
+  seconds, near the GPU watchdog (quality runs: use the time-based budget).
+  Listing any mover changes the bake's order (cold starts reach 1%
+  sooner). Sponza's frames vary 49–84 ms at the same work. `cargo fmt
+  --all` (twice), clippy, `smoke` after shader changes; a GPU hang logs
+  the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.

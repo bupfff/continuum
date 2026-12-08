@@ -14,9 +14,12 @@ at f64 positions, so worlds can be kilometers wide). It lights them with:
 - spot lights;
 - a uniform sky.
 
-Shadows are exact soft shadows from each light's area. They come from *mask
+Shadows are soft shadows from each light's area. They come from *mask
 cones*: from a surface point toward a light, the cone finds what covers the
 light as exact coverage of 8×8 bins, with distant geometry prefiltered.
+Separate objects covering parts of the same bin combine as independent
+occluders (M40): exact where objects are large against a bin, an estimate
+in dense sub-bin clutter (see the limits below).
 
 A view-dependent lighting cache keeps that work across frames on the
 surfaces in view, coarse first. Pixels shade from it with their own normals.
@@ -49,6 +52,16 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
   lights. Coarser camera levels shade with smoother normals (1.0–1.6%
   colour difference settled). See "Streamed detail" under Concepts.
 
+- **Dense clutter (M40, the stress suite).** Shadows through many objects
+  smaller than a cone's bin cost more and are less exact: under a 2 m
+  light, 64 random cubes in a 2 m slab bake in 1 µs a texel and match
+  Cycles within 0.2%; 262,144 smaller ones (the same share of the light
+  blocked) take 75 µs a texel (frames near 90 ms with the bake at its
+  floor) and differ by 6.4%. One layer of thin bars side by side, sharing
+  bins in parts, comes out 17.5% too bright; stacked layers of them cost
+  little more (64 layers 1.34× one) and differ by 2–4%. Hard sun shadows
+  with nothing to fill them differ by 2.6–5.6%, along their edges.
+  `docs/results/m40-gate1.md`.
 - **Moving objects.** Instances listed in `RendererOptions::movable` move
   rigidly (`Renderer::set_transform`; they keep their scale). The cache
   re-bakes exactly what a move can change (M9 gate 1), within the time
