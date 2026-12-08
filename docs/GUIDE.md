@@ -46,6 +46,7 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 | The bake budget from the GPU's timings | timed in every frame, within 1% of the profiler; settling 0.81–1.12×, moving p99 0.88–1.06× the frame period's alone | M42 G1 |
 | Deforming geometry's structures refit, not rebuilt | BrainStem (59 meshes) 0.19× the time, moving frames 0.81× (p99 0.87×), the same image | M43 G1 |
 | A character's first moving frame after rest | BrainStem 547–579 → 54–95 ms, the cache still exact | M44 G1 |
+| Pixels without a page under 1% from cold (Sponza) | 1.19 s (4.69 s since M38 G2), its edits still unbroken | M45 G1 |
 
 **Where a frame's time goes** (M41, the scorecard's eight scenes): once
 the light has settled, a frame is its camera passes (the bake takes 0%).
@@ -91,7 +92,10 @@ work the cache keeps.
   settles within 0.3% of it (M38 gate 2). No frame after an edit is
   further from the settled image than the one before it: pixels with no
   page yet are lit by a few rays (one to each light, four for sky and
-  bounce) until their pages land. The edit's frame and those after it may
+  bounce) until their pages land, while at most 5% of the pixels lack a
+  page (`CacheOptions::guess_share`; at a cold start, where nearly all
+  do, they are lit unshadowed until then, so the pages arrive sooner:
+  Sponza's under 1% at 1.19 s against 4.69 with the rays, M45). The edit's frame and those after it may
   run past the frame budget while the edit's work lasts, up to
   `CacheOptions::frame_ceiling_ms` (80 ms by default). With a sky,
   experimental: sky light near movers stays within ε of a re-bake, but

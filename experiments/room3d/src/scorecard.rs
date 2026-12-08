@@ -1132,7 +1132,13 @@ pub struct Speed {
 }
 
 pub fn speed(case: &Case, run_start: Instant) -> Speed {
-    speed_capped(case, run_start, 60.0)
+    // Development: `SC_CAP=<s>` caps the warm-up there instead (settling
+    // again at half).
+    let cap = std::env::var("SC_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60.0);
+    speed_capped(case, run_start, cap)
 }
 
 /// [`speed`] with warm-up capped at `cap` seconds (and settling again after

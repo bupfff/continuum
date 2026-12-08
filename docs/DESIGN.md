@@ -2432,24 +2432,22 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-08, after M44 gate 1; v0.3.2 + M35–M44).**
+**Start here (updated 2026-12-08, after M45 gate 1; v0.3.2 + M35–M45).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
   (§3.9). P1 (M38) parked: edits exact, but local edits that spread
   through bounce light miss 0.25×. P2 (M39) done. P3 (M40) done, failing
   3 of 6 (dense sub-bin clutter; side-by-side bars 17.5%; 64 movers 1.30×
-  a cold start). P4 (M41) passed. M42 passed (the cost model steers the
-  bake). M43 passed (skinned characters' structures refit in place; the
-  cache exact after deforming motion). M44 passed: no hitch when a
-  character starts moving (BrainStem 0.57 s → under 95 ms; the exact sky
-  test culled by the movers' union).
-- **Next:** (1) Sponza's first seconds from cold slower since M33 (under
-  1% at 4.8 s against 1.3; bisect M34–M41 with
-  `SC_ONLY=sponza SC_QUALITY=0`), and it does not settle again within 30 s
-  after its walk. (2) A deforming object standing still keeps its pages'
-  boxes as loaded for other movers' shadows. (3) M40's levers
-  (prefiltered aggregate occlusion, sub-bin coverage masks, a restart
-  after large moves), then P1's.
+  a cold start). P4 (M41) passed. M42–M45 passed: the cost model steers
+  the bake; characters' structures refit; no hitch when one starts
+  moving; Sponza's first seconds back (the guess for pixels without a
+  page only while at most 5% lack one: under 1% at 1.19 s, 4.69 since M38).
+- **Next:** (1) Sponza's settling: after its walk not within 30 s (since
+  before M38 gate 1; M33 23.7 s), and from cold its 16 s mark worse
+  without the guess's slow first frames (27.1% against 14.0%; the floor
+  period's overrun, unchecked); `SC_CAP` lengthens the scorecard's cap.
+  (2) A deforming object standing still keeps its pages' boxes as loaded
+  for other movers' shadows. (3) M40's levers, then P1's.
 - **Pitfalls:** `verify_cache` checks only unmarked pages: deferred ones
   are shown but skipped, so check once marks clear (`m43_dev`
   `VERIFY=2`). The pool interleaves channels per texel. A p99 over 120

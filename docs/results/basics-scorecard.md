@@ -646,3 +646,36 @@ M43's run (the same day), changed rows:
 - **The other six scenes** within run-to-run noise of M43's (Sponza
   settles from cold in 28.4 s against 35.5; its first seconds unchanged,
   4.82 s to under 1%). Against Cycles nothing moved.
+
+## After M45 (2026-12-08)
+
+The full scorecard after M45 (the guess for pixels without a page only
+while at most 5% lack one). `experiments/room3d/out/scorecard_m45.out`,
+4.0 min. Against M44's run (the same day), warm-up and time to accuracy
+from cold (motion, settled frames and Cycles within noise):
+
+| Scene | Warm-up: under 1% / settled | From cold against settled: 0.25 / 1 / 4 / 16 s |
+|---|---|---|
+| sponza | **1.60 s** (4.82) / 45.50 s (28.44) | 420.9% / 230.6% / **46.9%** / 27.1% (370.4% / 341.6% / 149.9% / 14.0%) |
+| field | **0.16 s** (0.39) / 11.95 s (16.95) | 31.5% / **8.3%** / 2.5% / 0.0% (31.4% / 31.5% / 5.2% / 0.3%) |
+| room | 0.09 s (0.12) / 1.29 s (2.11) | 21.1% / 15.0% / 0.0% / 0.0% (37.8% / 16.5% / 0.0% / 0.0%) |
+| movers | 0.09 s (0.14) / 1.25 s (1.94) | 30.9% / 19.2% / 0.0% / 0.0% (45.7% / 14.8% / 0.0% / 0.0%) |
+| helmet | 0.10 s (0.13) / 0.76 s (1.03) | 1.2% / 0.0% / 0.0% / 0.0% (3.9% / 0.0% / 0.0% / 0.0%) |
+| brainstem | **0.24 s** (0.96) / 3.67 s (3.45) | 14.8% / 5.6% / 0.0% / 0.0% (5.4% / 12.8% / 0.0% / 0.0%) |
+
+- **Every scene's first second is faster:** pixels without a page under
+  1% sooner everywhere, the field within 8.3% of settled at 1 s against
+  31.5%, Sponza within 46.9% at 4 s against 149.9% (M45 gate 1).
+- **Sponza's 16 s mark is further from settled (27.1% against 14.0%) and
+  it settled later from cold (45.5 s against 28.4).** Its settling spans
+  40–52 s A/A (`safety-nets.md`) and 28–45 s across this week's runs, but
+  the 16 s mark has followed the guess in every run since M33: 29.2–31.4%
+  without it (M33, `eaa1f9f`), 13.9–18.4% with it (`f975558`, M43, M44).
+  A guess, not checked: the guess's slow first frames (about 70 ms) set the
+  bake's floor period high, and with it the overrun the frames may take
+  (`floor_overrun`), so the bake took more of each frame for the rest of
+  the warm-up (frames from cold averaged 47 ms in M44's run, 39 ms here).
+  Taken up next with Sponza's settling again after its walk (not within
+  30 s since before M38).
+- Settled frames, moving frames and the images against Cycles within
+  noise of M44's.
