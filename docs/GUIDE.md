@@ -48,6 +48,8 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 | A character's first moving frame after rest | BrainStem 547–579 → 54–95 ms, the cache still exact | M44 G1 |
 | Pixels without a page under 1% from cold (Sponza) | 1.19 s (4.69 s since M38 G2), its edits still unbroken | M45 G1 |
 | Sponza settling again after a walk | 26.4–31.0 s (not within 60 s since M38), as close to Cycles; bar 30 s missed once in three | M46 G1 (failed) |
+| A standing character under another mover's shadow | 0.000–0.002% from a cold start (2.3–7.1% before) | M47 G1 |
+| A mover's own pages out of view, once settled | no value off a re-bake (43–840 before), edits still exact | M48 G1 |
 
 **Where a frame's time goes** (M41, the scorecard's eight scenes): once
 the light has settled, a frame is its camera passes (the bake takes 0%).
@@ -104,7 +106,11 @@ work the cache keeps.
   the frame time in a dense field (M9 gate 3). Movers' own pages show a
   guessed sky (as fallback) until about 30 frames after they move; after
   an edit they keep their sky from before the move until it re-bakes, at
-  once. glTF node animations play this
+  once. Their pages out of view keep neither light nor sky from before the
+  move once the cache settles (M48, `CacheOptions::own_skies`, on: one
+  hidden for its sky is dropped, any other re-bakes its sky with its
+  light; before, a plate's coarse pages kept an earlier frame's light or
+  the old sky, 43–840 values, unseen in the image). glTF node animations play this
   way: `Imported::animations` lists the instances an animation moves
   (`Animations::instances`, for `movable`) and their transforms at a time
   (`Animations::pose`, for `set_transform`). Translation and rotation
@@ -122,7 +128,12 @@ work the cache keeps.
     object stops, the lighting catches up and the cache is exact again
     (checked by `Renderer::verify_cache` since M43, which found and fixed
     two ways stale light outlived a motion: posed pages kept their boxes
-    as loaded, and deferred pages' skies went untested).
+    as loaded, and deferred pages' skies went untested). Standing still,
+    it keeps no stale light when another object moves (M47,
+    `CacheOptions::deforming_boxes`, on): whenever anything moves, its
+    pages are tested with its box now, not their boxes as loaded (a
+    character posed 4 radii from where it was loaded, a plate's shadow
+    stopping on it: 2.3–7.1% from a cold start before, 0.000–0.002% now).
     `InstancedRenderer::deforming_lag` reports the lag. A frame moving
     only deforming objects catching up is not an edit: it does not take
     an edit's re-bake in its frame (`CacheOptions::catchup_edits`, off).

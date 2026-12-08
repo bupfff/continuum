@@ -230,6 +230,8 @@ Selected numbers (1280×720, Apple M4, release builds):
 | A skinned character's first moving frame after rest (BrainStem) | 547–579 → 54–95 ms; the cache still exact after the motion; moving frames 0.82× | M44 G1 |
 | Sponza's first seconds from cold | pixels without a page under 1% at 1.19 s (4.69 s since M38 G2, bisected); the image at 4 s 39.7% from settled (132.5%); edits still unbroken | M45 G1 |
 | Sponza settling again after a walk | 26.4–31.0 s (not within 60 s since M38, bisected), as close to Cycles; the 30 s bar missed in one pass of three | M46 G1 (failed) |
+| No stale light after motion: a character standing away from where it was loaded, under another mover's shadow | 0.000–0.002% from a cold start (2.3–7.1% before) | M47 G1 |
+| No stale light after motion: a mover's own pages out of view | the cache equal to a re-bake once settled (43–840 values off before); edits still exact | M48 G1 |
 
 ### How it compares
 
@@ -474,7 +476,9 @@ passes; recomputing the stored light costs 51–1,078× a settled frame),
 the bake budget steered by the GPU's timings again (M42), skinned
 characters' structures refit in place (M43) and no hitch when one
 starts moving (M44), Sponza's first seconds from cold back (M45) and
-its settling after a walk (M46, 26–31 s against a 30 s bar), each frame's
+its settling after a walk (M46, 26–31 s against a 30 s bar), no stale
+light from a standing character or a mover's pages out of view (M47,
+M48), each frame's
 error against
 every bounce with a 95% bound (M39 G1), a bake that stops at an error you
 ask for (G2), and after a large edit a fresh start where the cached light
