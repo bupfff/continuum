@@ -2375,7 +2375,7 @@ environments are a fine niche).
 | A defensible error model | A 95% bound per frame from probes, every bounce (M39 G1: held in 24 of 25 checks against Cycles, 0.87–1.21×); it stops the work (G2: 0 of 13 stops above ε, work 0.43–0.60×) and decides to start over after a large edit (G3: large edits 0.44×) | Reflections and the shown surface not probed; ε near the settled error saves little (E2 0.94×); a restart drops the whole cache, not the edited region |
 | Streaming with off-screen influence | Certified (M14 G5–G7: 36,864 rocks, shadows within a 12 m margin) | Mostly done |
 | GPU execution on NVIDIA hardware | None | `docs/BENCHMARK.md`, needs funds |
-| Novelty against prior work | §9; cells cite Binder 2019, SHaRC, Ward | Add: neural radiance caching (Müller 2021), DDGI at scale (Majercik 2021), light field probes (2017), incremental instant radiosity (Laine 2007), neural visibility cache (JCGT 2025) |
+| Novelty against prior work | §9; cells cite Binder 2019, SHaRC, Ward; light field probes (2017), DDGI (2019, 2021), incremental instant radiosity (2007), neural radiance caching (2021) and the neural visibility cache (2025) added 2026-12-08 | Compared from the papers only, not in our settings |
 
 **The plan, in order** (each item a milestone with a gate; one per
 conversation):
@@ -3433,3 +3433,33 @@ let frame = renderer.render(&camera); // frame.image, frame.certified_error
   shadow map's projection snapped to whole texels so edges do not shimmer
   as the view moves; the closest known to M9 G6's lattice, which fixes a
   cone's bins as the light moves so a motion bound bounds the cached ratio.
+- McGuire, Mara, Nowrouzezahrai, Luebke 2017, Real-time global
+  illumination using precomputed light field probes (I3D): radiance and
+  depth stored in probes and ray-marched for glossy and diffuse light; the
+  probes are precomputed, so the scene is static. Continuum's pages are
+  surface-bound and re-bake what a change reaches.
+- Majercik, Guertin, Nowrouzezahrai, McGuire 2019, Dynamic diffuse global
+  illumination with ray-traced irradiance fields (JCGT 8(2)); Majercik,
+  Marrs, Spjut, McGuire 2021, Scaling probe-based real-time dynamic global
+  illumination for production (JCGT 10(2)). DDGI's probe grids of
+  irradiance and visibility are updated each frame by a batch of rays a
+  probe and blended with past frames (hysteresis). Continuum blends no past
+  frames and states a bound instead; DDGI's updates are cheap and
+  continuous where ours are exact and incremental.
+- Laine, Saransaari, Kontkanen, Lehtinen, Aila 2007, Incremental instant
+  radiosity for real-time indirect illumination (EGSR): virtual point
+  lights kept across frames, only those a change invalidates replaced.
+  The closest in spirit to "a change costs what it changes" for indirect
+  light; one bounce, approximate, and with no stated error.
+- Müller, Rousselle, Novák, Keller 2021, Real-time neural radiance caching
+  for path tracing (ACM TOG 40(4)): a network trained online from path
+  suffixes stands in for the rest of each path. Training carries state
+  from past frames, and the cache's error is not bounded. The closest
+  modern alternative to cached bounce light.
+- Bokšanský, Meister 2025, Neural visibility cache for real-time light
+  sampling (JCGT 14(2)): a network trained online gives each light's
+  visibility from a point, for choosing lights (with ReSTIR), with a
+  variant without shadow rays. A learned, approximate visibility cache;
+  Continuum's mask cones cache visibility per texel and invalidate it
+  exactly. (These five added 2026-12-08 from §3.9's list; summaries from
+  the papers as known, not checked against these settings.)
