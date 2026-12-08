@@ -43,6 +43,7 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 | Vertex colors against Cycles | 1.29% | M10 G17 |
 | Clamped and mirrored textures against Cycles | 2.18% | M10 G20 |
 | A frame's cost per stage, profiled, against Instruments | within 25% per stage, 0.87–1.03× in sum, in eight scenes | M41 G1 |
+| The bake budget from the GPU's timings | timed in every frame, within 1% of the profiler; settling 0.81–1.12×, moving p99 0.88–1.06× the frame period's alone | M42 G1 |
 
 **Where a frame's time goes** (M41, the scorecard's eight scenes): once
 the light has settled, a frame is its camera passes (the bake takes 0%).
@@ -559,6 +560,17 @@ For a window, see `apps/viewer`, which flies through a file with
     within a frame-time budget, coarse first. Shadows are softer while
     flying and sharpen when the view settles. `Renderer::is_settled` tells
     when the view's lighting is complete.
+  - The budget follows a cost model where the device has timestamp
+    queries (`CacheOptions::cost_model`, on by default): the bake's GPU
+    time fitted as a latency plus a cost a unit, the camera passes' time,
+    and the rest of the frame from frames that were GPU-bound, so the bake
+    fills `frame_target_ms`. Off, the frame period alone steers it. Until
+    M42 its timing never recorded and the period always steered; on the
+    scorecard's scenes the two settle within 0.81–1.12× of each other
+    (M42 gate 1). A caller whose frames are never GPU-bound (vsync) never
+    measures the rest of the frame, so anti-aliasing and the display's
+    draw go unbudgeted there. `CacheStats::gpu_bake_ms`, `gpu_render_ms`
+    and `steered` report each frame.
   - While flying, pixels ask for pages up to three levels finer than the
     coarse ones shown (`CacheOptions::refine_levels`). On a fast flight
     over the million boulders the image is about 21% from fully settled

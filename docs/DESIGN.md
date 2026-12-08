@@ -2404,7 +2404,9 @@ conversation):
   the profiler now times every compute pass of a real frame (within 25%
   of Instruments per stage); settled frames are their camera passes
   (anti-aliasing the largest stage in Sponza and the field); recomputing
-  the stored light costs 51–1,078× a settled frame.
+  the stored light costs 51–1,078× a settled frame. Its first finding
+  fixed in M42 (G1 passed, `m42-gate1.md`): the cache's GPU timing
+  records and its cost model steers the bake budget again.
 - **P5, NVIDIA hardware** when funded.
 
 **Paused:** phase 2 (compatibility), new features, Landmark 4's showcase
@@ -2427,26 +2429,27 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-07, after M41 gate 1; v0.3.2 + M35–M41).**
+**Start here (updated 2026-12-07, after M42 gate 1; v0.3.2 + M35–M42).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
   (§3.9). P1 (M38) parked: edits exact, but local edits that spread
   through bounce light miss 0.25×. P2 (M39) done. P3 (M40) done, failing
-  3 of 6 (dense sub-bin clutter 208× and 6.4% from Cycles; side-by-side
-  bars 17.5%; 64 movers 1.30× a cold start). P4 (M41) passed: settled
-  frames are their camera passes, recomputing costs 51–1,078× a settled
-  frame; `render_profiled` times every pass of a real frame.
-- **Next:** (1) M41's findings: the cache's GPU timing never records under
-  the defaults (its cost model never steers the budget); the scorecard's
-  time-to-accuracy marks read with `read_colors` (biased against us);
-  BrainStem's 11.5 ms of rebuilds a moving frame (refit). (2) M40's
-  levers: prefiltered aggregate occlusion (density), sub-bin coverage
-  masks (bars), a restart after large moves. (3) P1's levers.
-- **Pitfalls:** a fixed bake budget in a costly scene makes frames of
-  seconds, near the GPU watchdog. `read_colors` mid-run loses the cache's
-  requests (`peek_colors`). Sponza's frames vary 49–84 ms at the same
-  work. `cargo fmt --all` (twice), clippy, `smoke` after shader changes;
-  a GPU hang logs the user out.
+  3 of 6 (dense sub-bin clutter; side-by-side bars 17.5%; 64 movers 1.30×
+  a cold start). P4 (M41) passed. M42 passed: the cache's GPU timing
+  records again and its cost model steers the bake by default (settling
+  0.81–1.12×, moving p99 0.88–1.06× the period's).
+- **Next:** (1) M41's other findings: the scorecard's time-to-accuracy
+  marks read with `read_colors` (biased against us; switch to
+  `peek_colors` and re-run it); BrainStem's 11.5 ms of rebuilds a moving
+  frame (refit, or one submission). (2) M40's levers: prefiltered
+  aggregate occlusion (density), sub-bin coverage masks (bars), a restart
+  after large moves. (3) P1's levers.
+- **Pitfalls:** paired settling with an odd number of swapped starts
+  leans against the side second in more of them (up to 1.1× in the room;
+  M42). The cost model learns the rest of the frame only from GPU-bound
+  frames. `read_colors` mid-run loses the cache's requests
+  (`peek_colors`). `cargo fmt --all` (twice), clippy, `smoke` after
+  shader changes; a GPU hang logs the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.

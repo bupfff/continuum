@@ -112,7 +112,9 @@
   shading only through `cell_bounce`, a stub the hardware module fills;
   the compute path's `vc_bake_indirect` and `vc_shade_cones` need 30 and
   cannot be built on Metal); a store to one component of a `vec4` in storage clobbers
-  the others (store whole vectors); ray queries run about 50× slower when tmin skips a long grazing
+  the others (store whole vectors); a compute pass ordered only by its
+  place in the encoder runs with the frame's start (Metal orders passes
+  through shared resources only: bind what it must follow, M42); ray queries run about 50× slower when tmin skips a long grazing
   path (start rays at the box entry); real-frame pass times come from
   `Renderer::render_profiled` (GPU timestamps around every compute pass
   of a real frame; matches Instruments per frame, M41) or Instruments
