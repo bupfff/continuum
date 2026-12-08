@@ -556,3 +556,43 @@ make it worse (22.30%; settling 51 → 76 s).
 - **Next:** split the bounce light against Cycles' passes (`GD_PASSES`)
   bounce by bounce, in clay, with one bounce on both sides first (earlier,
   10.07% at an 8-pixel blur, `basics-scorecard.md` above).
+
+## After M42 (2026-12-07)
+
+The full scorecard with M42's defaults (the bake's cost model steering)
+and every image read mid-run by `peek_colors` (M41: `read_colors` drains
+the cache's readbacks and loses their requests, a bias against the cache
+in the time-to-accuracy marks). `experiments/room3d/out/scorecard_m42.out`,
+3.9 min. Against the last full run (M33, 2026-11-29):
+
+| Scene | Warm-up: under 1% / settled | Settled frame | Motion frame (median, p99) | Stop vs settled | Settles again | Against Cycles |
+|---|---|---|---|---|---|---|
+| sponza | **4.76 s** (1.26) / 28.67 s (44.61) | 24.30 ms (22.84) | 35.03, 47.32 ms (31.91, 45.05) | 16.74% (17.64%) | **not within 30 s** (25.24 s) | 20.70% (20.73%) |
+| field | 0.37 s (0.24) / 19.14 s (26.81) | 7.16 ms (6.75) | 10.98, 13.96 ms (10.92, 17.36) | 9.50% (9.93%) | 12.06 s (9.50) | 2.59% (2.59%) |
+| room | 0.12 s (0.09) / 1.96 s (2.41) | 5.64 ms (5.24) | 9.37, 13.42 ms (9.76, 14.03) | 0.03% (1.49%) | 0.07 s (0.11) | 5.89% (5.79%) |
+| movers | 0.13 s (0.09) / 2.05 s (2.12) | 5.44 ms (5.22) | 22.86, 33.97 ms (20.27, 27.60) | 5.14% (10.31%) | 1.07 s (0.99) | 5.48% (5.53%) |
+| helmet | 0.16 s (0.13) / 0.79 s (1.23) | 4.96 ms (4.71) | 8.00, 10.04 ms (7.26, 9.15) | 0.00% (0.01%) | 0.15 s (0.25) | 4.45% (4.45%) |
+| fox | 0.11 s (0.10) / 1.33 s (2.08) | 5.48 ms (5.25) | 9.86, 11.48 ms (9.31, 11.10) | 3.64% (5.48%) | 2.69 s (2.03) | 2.05% (2.05%) |
+| brainstem | 0.97 s (0.43) / 3.51 s (5.06) | 6.17 ms (5.98) | **44.87, 87.40 ms** (29.59, 79.32) | 11.82% (10.98%) | 7.22 s (6.30) | 3.28% (3.28%) |
+| foliage | 0.12 s (0.10) / 8.05 s (10.06) | 5.49 ms (5.18) | 9.19, 48.60 ms (7.70, 44.89) | 0.49% (0.52%) | 1.04 s (2.21) | 4.68% (4.68%) |
+
+Time to accuracy from cold, against settled (0.25 / 1 / 4 / 16 s): Sponza
+370.4% / 341.6% / 130.7% / 14.0% (M33 with `read_colors`: 403.8% / 163.4%
+/ 56.2% / 31.4%); the field 31.4% / 31.5% / 5.3% / 1.3% (31.8% / 31.8% /
+12.0% / 9.4%).
+
+- **Every scene settles sooner from cold:** Sponza 28.7
+  s against 44.6, the field 19.1 against 26.8, the foliage 8.1 against
+  10.1. Against Cycles nothing moved (within 0.1 points).
+- **Sponza's first seconds are slower:** under 1% of pixels without their
+  page at 4.6–4.8 s against 1.26 s, the 1 s and 4 s marks further from
+  settled, and after the walk it did not settle again within 30 s (25.2 s
+  before). Not the cost model: two runs a side with it off (`SC_COST_MODEL=0`,
+  new) gave 4.46–4.60 s and not within 30 s as well (settled from cold
+  25.7–29.1 s off, 30.9–39.9 s on). Something between M33 and M41;
+  not bisected.
+- **BrainStem's moving frames 44.9 ms against 29.6:** its 59 meshes'
+  structures rebuilt each in a submission of its own since 2026-11-29
+  (11.5 ms a frame in M41); M43 takes it up.
+- **Settled frames 2–6% slower** in every scene (Sponza 24.3 against 22.8
+  ms); not traced (the laptop's state differs between the two runs too).
