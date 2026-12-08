@@ -124,6 +124,8 @@ pub struct Case {
     pub own_skies: Option<bool>,
     /// `CacheOptions::deferred_restart` instead of the default (M49).
     pub deferred_restart: Option<f32>,
+    /// `CacheOptions::hardware_shading` instead of the default (M50).
+    pub hardware_shading: Option<bool>,
     /// `CacheOptions::direct_rays` instead of the default (with
     /// `area_texels`).
     pub direct_rays: Option<u32>,
@@ -262,6 +264,9 @@ impl Case {
         }
         if let Some(r) = self.deferred_restart {
             cache_options.deferred_restart = r;
+        }
+        if let Some(h) = self.hardware_shading {
+            cache_options.hardware_shading = h;
         }
         if let Some(c) = self.cost_model {
             cache_options.cost_model = c;
@@ -596,6 +601,7 @@ pub fn gltf_case(
         deforming_boxes: None,
         own_skies: None,
         deferred_restart: None,
+        hardware_shading: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -673,6 +679,7 @@ pub fn field_case() -> Case {
         deforming_boxes: None,
         own_skies: None,
         deferred_restart: None,
+        hardware_shading: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -745,6 +752,7 @@ pub fn foliage_case() -> Case {
         deforming_boxes: None,
         own_skies: None,
         deferred_restart: None,
+        hardware_shading: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -938,6 +946,7 @@ pub fn leak_case() -> Case {
         deforming_boxes: None,
         own_skies: None,
         deferred_restart: None,
+        hardware_shading: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,
@@ -1015,6 +1024,7 @@ pub fn room_case(with_movers: bool) -> Case {
         deforming_boxes: None,
         own_skies: None,
         deferred_restart: None,
+        hardware_shading: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,

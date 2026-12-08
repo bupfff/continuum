@@ -120,6 +120,12 @@ fn kernel_translates_for_every_backend() {
             packets,
             Some("hw_"),
         ));
+        failures.extend(translate(
+            &format!("hardware rays with movers (packets {packets})"),
+            &continuum_gpu::hw_movers_source_of(&source),
+            packets,
+            Some("hwm_"),
+        ));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -143,6 +149,7 @@ fn bindings_fit_metal() {
             let built = match label {
                 "mask_cones" => !name.starts_with("hw_"),
                 "hw_visibility" | "hw_vc" => name.starts_with("hw_"),
+                "hw_movers" => name.starts_with("hwm_"),
                 _ => true,
             };
             if !built {

@@ -2032,28 +2032,40 @@ impl InstancedRenderer {
         let blend = scene.sees_through();
         let hw_edges = cache.as_ref().is_some_and(|o| o.edge_rays || blend)
             && hw.as_ref().is_some_and(|hw| hw.movers.is_none());
-        // The cache's shading with its reflection rays through ray queries
-        // (not with movers, whose structure they do not trace).
-        let hw_shade = hw.as_ref().is_some_and(|hw| hw.movers.is_none())
-            && cache.as_ref().is_none_or(|o| o.hardware_shading);
-        let shading = if hw_shade {
-            kernel.pass("hw_vc_shade")
-        } else {
-            kernel.pass("vc_shade")
+        // The cache's shading with its reflection rays through ray queries;
+        // with movers, through their structure too (M50: until then through
+        // the compute hierarchy, Sponza's shading 2.9× as long with a
+        // plant and a curtain movable).
+        let hw_shade = hw.is_some() && cache.as_ref().is_none_or(|o| o.hardware_shading);
+        let movers_shade = hw_shade && hw.as_ref().is_some_and(|hw| hw.movers.is_some());
+        let shade_name = |name: &'static str| -> &'static str {
+            match (hw_shade, movers_shade) {
+                (true, true) => match name {
+                    "vc_shade" => "hwm_vc_shade",
+                    "vc_shade_edges" => "hwm_vc_shade_edges",
+                    _ => "hwm_vc_aa_shade",
+                },
+                (true, false) => match name {
+                    "vc_shade" => "hw_vc_shade",
+                    "vc_shade_edges" => "hw_vc_shade_edges",
+                    _ => "hw_vc_aa_shade",
+                },
+                _ => name,
+            }
         };
-        let shading_edges = if hw_shade {
-            kernel.pass("hw_vc_shade_edges")
-        } else {
-            kernel.pass("vc_shade_edges")
-        };
+        let shading = kernel.pass(shade_name("vc_shade"));
+        let shading_edges = kernel.pass(shade_name("vc_shade_edges"));
         // Passes are told apart by their entry points.
         let is_shade = |p: &wgpu::ComputePipeline| {
-            matches!(kernel.pipeline_name(p), "vc_shade" | "hw_vc_shade")
+            matches!(
+                kernel.pipeline_name(p),
+                "vc_shade" | "hw_vc_shade" | "hwm_vc_shade"
+            )
         };
         let is_shade_edges = |p: &wgpu::ComputePipeline| {
             matches!(
                 kernel.pipeline_name(p),
-                "vc_shade_edges" | "hw_vc_shade_edges"
+                "vc_shade_edges" | "hw_vc_shade_edges" | "hwm_vc_shade_edges"
             )
         };
         let mut passes = match (cache.is_some(), visibility) {
@@ -2237,7 +2249,9 @@ impl InstancedRenderer {
                     "hw_vc_error_paths" | "hw_vc_error_paths_movers" => CameraDispatch::ProbePairs,
                     "vc_error_probes" => CameraDispatch::Probes,
                     "vc_args_edges" => CameraDispatch::One,
-                    "vc_shade_edges" | "hw_vc_shade_edges" => CameraDispatch::Listed,
+                    "vc_shade_edges" | "hw_vc_shade_edges" | "hwm_vc_shade_edges" => {
+                        CameraDispatch::Listed
+                    }
                     "hw_layers" => CameraDispatch::Listed,
                     "hw_m13_tile_roots" => CameraDispatch::Tiles,
                     "hw_m13_bin_args" => CameraDispatch::One,
@@ -2292,14 +2306,7 @@ impl InstancedRenderer {
                 ),
                 ("hw_aa_args_shade", CameraDispatch::One),
                 ("hw_aa_retrace", CameraDispatch::AaShade),
-                (
-                    if hw_shade {
-                        "hw_vc_aa_shade"
-                    } else {
-                        "vc_aa_shade"
-                    },
-                    CameraDispatch::AaShade,
-                ),
+                (shade_name("vc_aa_shade"), CameraDispatch::AaShade),
                 ("hw_aa_scatter", CameraDispatch::AaScatter),
             ]
             .into_iter()

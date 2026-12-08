@@ -630,6 +630,33 @@ fn hw_trace_movers(eye: vec3<f32>, dir: vec3<f32>) -> vec3<u32> {
     return best;
 }
 
+// The nearest front face along a ray from `origin` through both
+// structures (M50): `hw_trace_from`'s, or the movers' (`movers_as`, the
+// objects as they are now) where nearer. `shading_hit` in the movers'
+// module (`hw_movers_source_of`).
+fn hw_trace_from_movers(origin: vec3<f32>, dir: vec3<f32>) -> vec3<u32> {
+    var best = hw_trace_from(origin, dir);
+    let dist = bitcast<f32>(best.z);
+    var mq: ray_query;
+    rayQueryInitialize(&mq, movers_as, RayDesc(HW_RAY_FLAGS, 0xffu, 0.0, dist, origin, dir));
+    rayQueryProceed(&mq);
+    var moved = rayQueryGetCommittedIntersection(&mq);
+    if (moved.kind != 0u && !hw_front(moved.instance_custom_data, moved.geometry_index, moved.primitive_index, dir)) {
+        var fq: ray_query;
+        rayQueryInitialize(&fq, movers_as, RayDesc(HW_FRONT_FLAGS, 0xffu, 0.0, dist, origin, dir));
+        while (rayQueryProceed(&fq)) {
+            let c = rayQueryGetCandidateIntersection(&fq);
+            if (hw_front(c.instance_custom_data, c.geometry_index, c.primitive_index, dir)) { rayQueryConfirmIntersection(&fq); }
+        }
+        moved = rayQueryGetCommittedIntersection(&fq);
+    }
+    if (moved.kind != 0u && moved.t < dist) {
+        let mesh = moved.instance_custom_data;
+        best = vec3<u32>(mesh, cam_tri(mesh, moved.geometry_index, moved.primitive_index), bitcast<u32>(moved.t));
+    }
+    return best;
+}
+
 // `hw_aa`'s workgroup: 64 samples, each listed pixel's in a row: each
 // sample's colour (its pixel's where it sees the pixel's surface) and its
 // record (the first word NONE where it took the pixel's colour, the second
@@ -5874,8 +5901,9 @@ fn g12_lean_quarter(m: u32, t: u32, p: vec3<f32>, dist: f32, dir: vec3<f32>, ng:
 // --- The cache's shading with hardware rays (glossy reflections) ---
 //
 // `vc_shade`, `vc_shade_edges` and `vc_aa_shade` with `shading_hit` through
-// ray queries (`hw_trace_from`) instead of the compute hierarchy, for
-// scenes without movers (whose structure these rays do not see).
+// ray queries (`hw_trace_from`) instead of the compute hierarchy. For scenes
+// with movers, the same three named `hwm_` in a module whose `shading_hit`
+// traces the movers' structure too (`hw_movers_source_of`, M50).
 
 @compute @workgroup_size(8, 8)
 fn hw_vc_shade(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {

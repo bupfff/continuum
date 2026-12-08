@@ -78,10 +78,13 @@ pub struct MaskConeKernel {
     /// The hardware-ray module with the sub-pixel pass's large hits lit by
     /// the lighting cache (M13 gate 12), built when first needed.
     hw_vc_module: std::cell::OnceCell<wgpu::ShaderModule>,
+    /// The hardware-ray module for scenes with movers (M50), built on first
+    /// use.
+    hw_movers_module: std::cell::OnceCell<wgpu::ShaderModule>,
     /// Naga's analysis of each module's entry points (the compute module,
     /// the hardware-ray module, its variant lit by the cache), made on first
     /// use: every pipeline's binding list comes from here.
-    bindings: [std::cell::OnceCell<HashMap<String, EntryBindings>>; 3],
+    bindings: [std::cell::OnceCell<HashMap<String, EntryBindings>>; 4],
     /// Pipeline-overridable constants: workgroup stacks, work counters.
     workgroup_stacks: bool,
     count_work: bool,
@@ -906,6 +909,9 @@ const HW_ENTRY_POINTS: &[&str] = &[
     "hw_aa_retrace",
     "hw_layers",
     "hw_aa_scatter",
+    "hwm_vc_shade",
+    "hwm_vc_shade_edges",
+    "hwm_vc_aa_shade",
 ];
 
 /// M13 gate 6's coverage pages: the pool, the requests' list, the state's
@@ -1009,6 +1015,33 @@ pub fn hw_source_of(source: &str) -> String {
         include_str!("hw_visibility.wgsl")
     )
 }
+
+/// The hardware-ray module for scenes with movers (M50): rays cast while
+/// shading (`shading_hit`) through both structures, the static scene's and
+/// the movers' (`hw_trace_from_movers`), and the three shading entry points
+/// named `hwm_` (`hwm_vc_shade`, `hwm_vc_shade_edges`, `hwm_vc_aa_shade`).
+/// (Until M50 scenes with movers shaded through the compute hierarchy:
+/// Sponza with a plant and a curtain movable, 27.9 ms against 9.8.)
+#[doc(hidden)]
+pub fn hw_movers_source_of(source: &str) -> String {
+    let hw = hw_source_of(source);
+    let from = "fn shading_hit(p: vec3<f32>, dir: vec3<f32>) -> Hit {\n    return hit_from(hw_trace_from(p, dir), dir);\n}";
+    assert!(hw.contains(from), "shading_hit not found");
+    let mut hw = hw.replacen(
+        from,
+        "fn shading_hit(p: vec3<f32>, dir: vec3<f32>) -> Hit {\n    return hit_from(hw_trace_from_movers(p, dir), dir);\n}",
+        1,
+    );
+    for name in HW_MOVERS_SHADING {
+        let from = format!("fn hw_{}(", &name[4..]);
+        assert!(hw.contains(&from), "{from} not found");
+        hw = hw.replacen(&from, &format!("fn {name}("), 1);
+    }
+    hw
+}
+
+/// The movers' hardware-ray module's entry points (`hw_movers_source_of`).
+const HW_MOVERS_SHADING: [&str; 3] = ["hwm_vc_shade", "hwm_vc_shade_edges", "hwm_vc_aa_shade"];
 
 /// The hardware-ray source with the sub-pixel pass (M13) lit by the
 /// lighting cache (M13 gate 12): its shading of large hits, its sky and
@@ -1162,6 +1195,7 @@ pub fn module_sources() -> Vec<(&'static str, String)> {
     vec![
         ("hw_visibility", hw_source_of(&kernel)),
         ("hw_vc", hw_vc_source_of(&kernel)),
+        ("hw_movers", hw_movers_source_of(&kernel)),
         ("mask_cones", kernel),
         ("stream", include_str!("stream.wgsl").to_string()),
         ("meter", include_str!("meter.wgsl").to_string()),
@@ -1246,6 +1280,7 @@ impl MaskConeKernel {
             ray_queries,
             hw_module: std::cell::OnceCell::new(),
             hw_vc_module: std::cell::OnceCell::new(),
+            hw_movers_module: std::cell::OnceCell::new(),
             bindings: Default::default(),
             workgroup_stacks: options.workgroup_stacks,
             count_work: options.count_work,
@@ -1300,7 +1335,16 @@ impl MaskConeKernel {
             ("WIDE_CONE_CAP", self.wide_cone_cap.get() as f64),
             ("LIGHT_INDEPENDENT", flag(!self.light_max.get())),
         ];
-        let module = if name.starts_with("hw_") {
+        let module = if name.starts_with("hwm_") {
+            assert!(self.ray_queries, "no ray queries on this device");
+            self.hw_movers_module.get_or_init(|| {
+                self.device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("hw_movers"),
+                        source: wgpu::ShaderSource::Wgsl(hw_movers_source_of(&self.source).into()),
+                    })
+            })
+        } else if name.starts_with("hw_") {
             assert!(self.ray_queries, "no ray queries on this device");
             self.hw_module.get_or_init(|| {
                 let hw_source = self.hw_source();
@@ -1428,6 +1472,8 @@ impl MaskConeKernel {
     fn entry_info(&self, name: &str, vc: bool) -> EntryBindings {
         let k = if vc {
             2
+        } else if name.starts_with("hwm_") {
+            3
         } else if name.starts_with("hw_") {
             1
         } else {
@@ -1438,6 +1484,7 @@ impl MaskConeKernel {
                 analyse_bindings(&match k {
                     0 => self.source.clone(),
                     1 => self.hw_source(),
+                    3 => hw_movers_source_of(&self.source),
                     _ => self.hw_vc_source(),
                 })
             })
