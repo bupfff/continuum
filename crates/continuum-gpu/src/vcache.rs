@@ -234,8 +234,8 @@ pub struct CacheOptions {
     /// the bake and the camera passes are timed on the GPU, bake time is fit
     /// as a latency plus a cost per unit of budget, and the budget is what
     /// fits the target after the camera passes, and 20% less on alternate
-    /// frames so the fit can tell latency from cost (M14 gate 9: only less).
-    /// Otherwise (M4 gate 11),
+    /// frames so the fit can tell latency from cost (M14 gate 9: only less;
+    /// M42: below the floor too). Otherwise (M4 gate 11),
     /// when the CPU had to wait for the GPU and the last frame took longer,
     /// the budget scales by target / period, and when a frame is quicker, it
     /// grows by 10%. Between 1,000 and `bake_budget`.
@@ -253,6 +253,14 @@ pub struct CacheOptions {
     /// `floor_overrun` for frames that overrun it with the bake at its
     /// floor.
     pub frame_budget_ms: f32,
+    /// Whether the bake's budget follows its cost model, fit from the GPU's
+    /// timings of the bake and the camera passes and from GPU-bound frames'
+    /// periods for the rest of the frame (with `frame_target_ms`, where the
+    /// device has timestamp queries; on by default). Off: the
+    /// frame period alone steers it, as every frame did from when the mark
+    /// ending the camera passes' span ran early until M42 (its spans were
+    /// all dropped). The timings are recorded either way (`CacheStats`).
+    pub cost_model: bool,
     /// Where frames with the bake at its floor already take longer than the
     /// frame budget or target (as while a view's pages are missing), how
     /// much longer than they take a frame may take, so the bake still
@@ -804,6 +812,7 @@ impl Default for CacheOptions {
             bake_budget: 20_000,
             frame_target_ms: 14.0,
             frame_budget_ms: 11.0,
+            cost_model: true,
             floor_overrun: 0.25,
             frame_ceiling_ms: 80.0,
             pages: 1 << 19,
@@ -938,6 +947,8 @@ pub struct CacheStats {
     pub gpu_render_ms: f32,
     /// Whether the frame's GPU timings count (not a profiled frame).
     pub timed: bool,
+    /// Whether the frame's bake budget came from the cost model (M42).
+    pub steered: bool,
     /// Time spent waiting for the GPU to finish the frame two before, whose
     /// requests the plan reads.
     pub waiting: Duration,
@@ -1543,6 +1554,12 @@ struct BakeModel {
     cost: f32,
     /// The camera passes' time, smoothed.
     render: f32,
+    /// The rest of the frame, smoothed (M42): its period past the bake's
+    /// and the camera passes' spans (and the cells'), from frames that were
+    /// GPU-bound. (Without it the model budgeted as if the two spans were
+    /// the frame: Sponza's moving frames ran 40–46 ms against the period's
+    /// 32–42, its anti-aliasing alone 10 ms.)
+    rest: f32,
 }
 
 impl BakeModel {
@@ -1552,15 +1569,23 @@ impl BakeModel {
             latency: 1.0,
             cost: 5e-4,
             render: 0.0,
+            rest: 0.0,
         }
     }
 
-    fn add(&mut self, units: f32, bake_ms: f32, render_ms: f32) {
+    fn add(&mut self, units: f32, bake_ms: f32, render_ms: f32, rest_ms: Option<f32>) {
         self.render = if self.render == 0.0 {
             render_ms
         } else {
             0.7 * self.render + 0.3 * render_ms
         };
+        if let Some(rest) = rest_ms {
+            self.rest = if self.rest == 0.0 {
+                rest
+            } else {
+                0.7 * self.rest + 0.3 * rest
+            };
+        }
         if units <= 0.0 {
             return;
         }
@@ -1579,10 +1604,10 @@ impl BakeModel {
         self.latency = ((my - self.cost as f64 * mu) as f32).clamp(0.0, 100.0);
     }
 
-    /// The units that fit `target` milliseconds of GPU time with the camera
-    /// passes.
+    /// The units that fit a `target` milliseconds frame with the camera
+    /// passes and the rest of the frame.
     fn budget(&self, target: f32) -> f32 {
-        (target - self.render - self.latency) / self.cost
+        (target - self.render - self.rest - self.latency) / self.cost
     }
 }
 
@@ -1887,12 +1912,15 @@ pub(crate) struct VirtualCache {
     /// model it feeds.
     pub(crate) timer: Option<GpuTimer>,
     model: BakeModel,
-    /// The last frame whose GPU timestamps were in order (the bake's span
-    /// before the camera passes', each start before its end): the model
-    /// steers the budget only while such frames keep coming (M22). Where
-    /// timestamps arrive out of order (Apple's GPUs, at pass boundaries)
-    /// the frame period steers it instead.
+    /// The last frame whose GPU timestamps were in order (each span's
+    /// start before its end): the model
+    /// steers the budget only while such frames keep coming (M22), and
+    /// with `cost_model`; otherwise the frame period steers it. (Until M42
+    /// the span's end mark ran with the frame on Apple's GPUs, every span
+    /// was dropped, and the period always steered.)
     model_frame: u32,
+    /// Whether this frame's budget came from the cost model (M42).
+    steered: bool,
     /// The frame period with the bake at its floor (smoothed, ms) and the
     /// last frame it was measured (M22 gate 5): while rendering alone takes
     /// longer than the frame budget or target, frames may take up to a
@@ -1907,6 +1935,9 @@ pub(crate) struct VirtualCache {
     /// job (ms; M38), from frames with one: their period past the quiet
     /// frames' over its jobs.
     frame_periods: [f32; 4],
+    /// Whether those frames were GPU-bound (the renderer or the caller
+    /// waited for the GPU; M42: the cost model's rest of the frame).
+    frame_bound: [bool; 4],
     quiet_period: f32,
     rebake_cost: Option<f32>,
     /// Slots to free, least recently used last (popped first).
@@ -2561,10 +2592,12 @@ impl VirtualCache {
                 }),
             model: BakeModel::new(),
             model_frame: 0,
+            steered: false,
             floor_period: 0.0,
             floor_frame: 0,
             caller_wait: Duration::ZERO,
             frame_periods: [0.0; 4],
+            frame_bound: [false; 4],
             quiet_period: 0.0,
             rebake_cost: None,
             cap: options.bake_budget as f32,
@@ -3348,6 +3381,7 @@ impl VirtualCache {
             cells_planned: self.cells_now,
             spent_by_mip: self.spent_by_mip,
             timed: self.timer.is_some(),
+            steered: self.steered,
             evicting: std::mem::take(&mut self.evicting),
             waiting: std::mem::take(&mut self.waiting),
             moved: moved.max(lit as u32),
@@ -4157,6 +4191,13 @@ impl VirtualCache {
             }
         }
         let floor_known = self.floor_frame > 0 && self.floor_frame + FLOOR_FRESH >= self.frame;
+        // (The caller's own wait counts, M38: a caller waiting for each
+        // frame, as the benchmarks do, left the renderer nothing to wait
+        // for, and the budget never shrank.) Kept with the last frame's
+        // period for the cost model's rest of the frame (M42).
+        let gpu_bound =
+            self.waiting + std::mem::take(&mut self.caller_wait) > Duration::from_millis(1);
+        self.frame_bound[(self.frame.wrapping_sub(1) % 4) as usize] = gpu_bound;
         // Frames an edit's re-bake lengthened (its frame, the next, and
         // while deferred pages re-bake; M38 gate 2) shrink neither the
         // budget nor its cap below the frame ceiling: the re-bake has its
@@ -4191,6 +4232,7 @@ impl VirtualCache {
         // The model steers while in-order timings keep coming (M22).
         let model =
             self.timer.is_some() && self.model_frame > 0 && self.model_frame + 32 >= self.frame;
+        self.steered = target > 0.0 && model;
         if target > 0.0 && model {
             // Only once a frame has been timed. Alternate frames bake 20%
             // more and less, so the fit can tell latency from cost.
@@ -4211,18 +4253,30 @@ impl VirtualCache {
                 } else {
                     0.0
                 };
-                self.budget = ((self.model.budget(target) - rebaking) * dither)
-                    .clamp(MIN_BUDGET.min(cap_most), cap_most);
+                // Dithered after the bounds (M42): clamped after, the
+                // floor held both alternate frames at 1,000, the fit saw no
+                // variation and never refit a cost one noisy frame had
+                // inflated (the room's cold start stuck at the floor for
+                // 1,600 frames, 13 s to settle against 2.2).
+                // With the floor's overrun as the period's (M42: without
+                // it, scenes whose frames overrun the target with the bake
+                // at its floor, as Sponza's, baked at the floor).
+                // At or past the cap, the cap whole (M42: dithered there,
+                // the room and the fox baked a tenth less than the period's
+                // budget and settled 1.1–1.15× slower; the latency's fit
+                // still follows the bake's time, and a cost that fits too
+                // little brings the budget below the cap, dithered again).
+                let budget = self.model.budget(limit(target)) - rebaking;
+                self.budget = if budget >= cap_most {
+                    cap_most
+                } else {
+                    budget.clamp(MIN_BUDGET.min(cap_most), cap_most) * dither
+                };
             }
         } else if target > 0.0
             && let Some(period) = period
         {
             let period = period.as_secs_f32() * 1e3;
-            // (The caller's own wait counts, M38: a caller waiting for each
-            // frame, as the benchmarks do, left the renderer nothing to
-            // wait for, and the budget never shrank.)
-            let gpu_bound =
-                self.waiting + std::mem::take(&mut self.caller_wait) > Duration::from_millis(1);
             let target = limit(target);
             if gpu_bound && period > target && !edit_rebake(period) {
                 self.budget *= target / period;
@@ -4293,7 +4347,7 @@ impl VirtualCache {
         // behind sky re-bakes.) Until measured, what the bake budget's cap
         // leaves after the pages planned (a job is a sun texel). Past it a
         // page keeps its light until re-baked. (Not from the GPU time
-        // model: on Apple's GPUs its timestamps read 0 here.)
+        // model: its timestamps read 0 here until M42.)
         let least = REBAKE_PAGES * PAGE_TEXELS * self.lights;
         // At rest the deferred pages drain at least as fast as the bake
         // budget (M38: at the time's share, 9 pages a frame, Sponza's 6,000
@@ -4334,7 +4388,7 @@ impl VirtualCache {
                 0
             } else if target > 0.0 && timed {
                 let m = &self.model;
-                let ms = target - m.render - m.latency - m.cost * self.spent as f32;
+                let ms = target - m.render - m.rest - m.latency - m.cost * self.spent as f32;
                 // Fresh cells' first gathers count two re-gathers.
                 let fresh = self.cells_fresh as f32 / self.cells_waiting.max(1) as f32;
                 (ms.max(0.0) / (self.cell_ms * (1.0 + fresh.min(1.0)))) as u32
@@ -4525,8 +4579,16 @@ impl VirtualCache {
             } else {
                 Some(0.0)
             };
-            // The bake's span must end before the camera passes' begins.
-            let ordered = !baked || stamps[1] <= stamps[2];
+            // The camera passes' span from their start, or from the bake's
+            // end where they began during it (M42: a deforming scene's first
+            // camera passes need nothing the bake writes and start with it;
+            // until then such frames were dropped): the two spans add up to
+            // the frame's.
+            let camera_start = if baked {
+                stamps[2].max(stamps[1])
+            } else {
+                stamps[2]
+            };
             // The cells' gathers (M35): their own span, and their cost each.
             if record.cells_planned > 0
                 && let Some(t) = ms(stamps[4], stamps[5])
@@ -4544,11 +4606,17 @@ impl VirtualCache {
                     };
                 }
             }
-            if let (Some(bake), Some(render), true) = (bake, ms(stamps[2], stamps[3]), ordered) {
+            if let (Some(bake), Some(render)) = (bake, ms(camera_start, stamps[3])) {
                 record.gpu_bake_ms = bake;
                 record.gpu_render_ms = render;
-                self.model.add(record.spent as f32, bake, render);
-                self.model_frame = frame;
+                if self.options.cost_model {
+                    // The rest of the frame (M42), from a GPU-bound frame's
+                    // period (otherwise it holds the caller's own time too).
+                    let rest = (self.frame_bound[(frame % 4) as usize] && period > 0.0)
+                        .then(|| (period - bake - render - record.gpu_cells_ms).max(0.0));
+                    self.model.add(record.spent as f32, bake, render, rest);
+                    self.model_frame = frame;
+                }
             }
         }
         if self.options.bounce_cells {

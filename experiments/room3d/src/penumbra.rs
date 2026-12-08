@@ -107,6 +107,7 @@ pub fn case(ground: f32, with_cube: bool, area_texels: bool, spread: Option<bool
         lobe: None,
         request_split: None,
         error_target: None,
+        cost_model: None,
         direct_rays: None,
         capped_rays: None,
         lag_rays: None,

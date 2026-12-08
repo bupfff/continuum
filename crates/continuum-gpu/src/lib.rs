@@ -835,6 +835,7 @@ const ENTRY_POINTS: &[&str] = &[
     "vc_self_bake",
     "vc_fill",
     "mark",
+    "mark_colors",
     "vc_shade",
     "render_cones",
     "vc_shade_cones",

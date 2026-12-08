@@ -734,8 +734,12 @@ pub struct InstancedRenderer {
     camera_dispatch: Vec<CameraDispatch>,
     hw: Option<HwScene>,
     display: wgpu::RenderPipeline,
-    /// An empty pass that timestamps the end of the camera passes.
-    mark: wgpu::ComputePipeline,
+    /// A pass after the camera passes that timestamps their end (reading
+    /// the colours they write, so it runs after them; M42), and its
+    /// bindings.
+    mark: (wgpu::ComputePipeline, Vec<u32>),
+    /// The mark's bind group (the colours), made with them.
+    mark_bind: Option<wgpu::BindGroup>,
     scene: Vec<(u32, wgpu::Buffer)>,
     camera_buf: wgpu::Buffer,
     dims_buf: wgpu::Buffer,
@@ -2441,7 +2445,11 @@ impl InstancedRenderer {
                 &meter.state,
                 &bloom_passes.out,
             ),
-            mark: kernel.entry("mark"),
+            mark: (
+                kernel.entry("mark_colors"),
+                kernel.entry_bindings("mark_colors", false),
+            ),
+            mark_bind: None,
             display,
             scene: scene_buffers,
             camera_buf,
@@ -2788,6 +2796,14 @@ impl InstancedRenderer {
         all.push((6, &self.camera_buf));
         all.push((7, &self.colors));
         all.push((31, &vis));
+        self.mark_bind = Some(bind_group(
+            device,
+            &self.mark.0,
+            &all,
+            &[],
+            None,
+            &self.mark.1,
+        ));
         // M13 gate 5: each 8×8 tile's subtree roots (a count, then up to 63,
         // each with its projected box).
         let roots_size = if self.passes.iter().any(|(_, keep)| keep.contains(&87)) {
@@ -3310,10 +3326,14 @@ impl InstancedRenderer {
         }
     }
 
-    /// Where the cache has timestamps: an empty pass whose beginning writes
-    /// query 3, ending the camera passes' span.
+    /// Where the cache has timestamps: a one-thread pass after the camera
+    /// passes (it reads their colours) whose beginning writes query 3,
+    /// ending their span.
     fn encode_camera_end(&self, encoder: &mut wgpu::CommandEncoder) {
-        let Some(timer) = self.cache.as_ref().and_then(|c| c.state.timer.as_ref()) else {
+        let (Some(timer), Some(bind)) = (
+            self.cache.as_ref().and_then(|c| c.state.timer.as_ref()),
+            &self.mark_bind,
+        ) else {
             return;
         };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -3328,7 +3348,8 @@ impl InstancedRenderer {
                     end_of_pass_write_index: None,
                 })),
         });
-        pass.set_pipeline(&self.mark);
+        pass.set_pipeline(&self.mark.0);
+        pass.set_bind_group(0, bind, &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }
 

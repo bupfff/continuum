@@ -4199,6 +4199,20 @@ fn vc_self_bake(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_in
 @compute @workgroup_size(1)
 fn mark() {}
 
+// The camera passes' end for the cache's timing (M42): `mark` reading the
+// colours they write, so the GPU runs it after them. With no bindings it
+// ran with the frame on Apple's GPUs, its timestamp 0.2–0.3 ms after the
+// bake began, every frame's camera span came out negative and the bake's
+// cost model never steered (M41). It never writes (a pixel's passes are
+// never negative).
+@compute @workgroup_size(1)
+fn mark_colors() {
+    let c = colors[0];
+    if (c.w < -1.0e30) {
+        colors[0] = vec4<f32>(c.xyz, 0.0);
+    }
+}
+
 // One thread per sky sample and cube face, face by face, so neighbouring
 // invocations trace the same face from nearby texels.
 @compute @workgroup_size(64)
