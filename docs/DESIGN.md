@@ -2432,21 +2432,21 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-08, after M46 gate 1; v0.3.2 + M35–M46).**
+**Start here (updated 2026-12-08, after M47 gate 1; v0.3.2 + M35–M47).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
   (§3.9). P1 (M38) parked: edits exact, but local edits that spread
   through bounce light miss 0.25×. P2 (M39) done. P3 (M40) done, failing
   3 of 6 (clutter, side by side, 64 movers). P4 (M41) passed. M42–M45
-  passed (the cost model steers the bake; characters refit; Sponza's
-  first seconds back). M46 failed by a second: reflections
-  ask for their ray cone's mip (on), Sponza settles again in 23–31 s
-  (bar 30; never within 60 s before).
-- **Next:** (1) A deforming object standing still keeps its pages' boxes
-  as loaded for other movers' shadows and bounce charges (M43's caveat).
+  passed. M46 failed by a second (reflections ask for their ray cone's
+  mip, on; Sponza settles again in 23–31 s, bar 30). M47 passed: a
+  standing character keeps no stale light (`deforming_boxes`).
+- **Next:** (1) A rigid mover's own pages out of view are left stale
+  (M47's plate: 6–19 coarse pages; the sky after a jump, likely deferred
+  own pages re-baked at rest for their lights alone; the sun after a
+  path, cause unknown); they would show once the camera turns.
   (2) Sponza's bake rate: coarse far pages cost 0.3–1.5 ms each; its 16 s
-  mark from cold 27% (14% with the old guess; the floor period's overrun,
-  unchecked). (3) M40's levers, then P1's.
+  mark from cold 27%. (3) M40's levers, then P1's.
 - **Pitfalls:** `verify_cache` checks only unmarked pages: deferred ones
   are shown but skipped, so check once marks clear (`m43_dev`
   `VERIFY=2`). The pool interleaves channels per texel. A p99 over 120
