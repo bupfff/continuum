@@ -2432,28 +2432,29 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
 
-**Start here (updated 2026-12-08, after M49 gate 1; v0.3.2 + M35–M49).**
+**Start here (updated 2026-12-08, after M50 gate 1; v0.3.2 + M35–M50).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
-  (§3.9). P1 (M38) parked: edits exact, but local edits that spread
-  through bounce light miss 0.25×. P2 (M39) done. P3 (M40) done, failing
-  3 of 6; its criterion 5 (64 movers) closed by M49 (coarse first after
-  large moves, `deferred_restart`: 0.11–0.57× a cold start). P4 (M41)
-  passed. M42–M45, M47–M49 passed; M46 failed by a second (Sponza
-  settles again in 23–31 s, bar 30).
-- **Next:** (1) Sponza's bake rate. M49 found the cost model's cause: a
-  texel's cost spans 0.6 µs (fine) to 5 ms (a top-mip page), and one
-  linear fit over mixed frames budgets 1–3k texels (or 20k by luck from
-  cold); a fit per mip band (`spent_by_mip` exists). (2) M40's levers
-  1, 2, 4 (clutter, aggregates, hard edges), then P1's. (3) Sponza's
-  edits' worst frames 84–101 ms (M38 G2's 100 ms bar).
-- **Pitfalls:** `verify_cache` checks only unmarked pages: deferred ones
-  are shown but skipped, so check once marks clear (`m43_dev`
-  `VERIFY=2`). The pool interleaves channels per texel. A p99 over 120
-  moving frames is frame 1 (the first pose's frames dominate). Paired
-  settling with an odd number of swapped starts leans against the side
-  second in more of them (M42). `cargo fmt --all` (twice), clippy,
-  `smoke` after shader changes; a GPU hang logs the user out.
+  (§3.9). P1 (M38) parked: edits exact, but edits that spread through
+  bounce light miss 0.25× (E8 0.354×, E1 0.250× at M50 G1). P2 (M39)
+  done. P3 (M40) failing 3 of 6; its criterion 5 closed by M49. P4 (M41)
+  passed. M42–M45 and M47–M50 passed; M46 failed by a second. M50:
+  scenes with movers shade through ray queries (Sponza with movers
+  0.59× a settled frame).
+- **Next:** (1) M40's lever 1, exact unions within a light cone's bins
+  (one layer of bars 17.5% from Cycles, dense clutter up to 6.4%): masks
+  per bin (§3.2's bits; Schwarz and Stamminger 2007) instead of, or
+  beside, float coverage combined as independent occluders. (2) Levers 2
+  (aggregates with a stated error) and 4 (hard edges), then P1's.
+  (3) Sponza's bake rate: a cost per mip band fits no better (M50), the
+  spread is per page.
+- **Pitfalls:** `verify_cache` checks only unmarked pages (deferred ones
+  are skipped; `m43_dev` `VERIFY=2`). A p99 over 120 moving frames is
+  frame 1. Paired settling with an odd number of swapped starts leans
+  against the side second in more of them (M42). Small scenes with movers
+  pay about 1 ms for the movers query's code (M50). `cargo fmt --all`
+  (twice), clippy, `smoke` after shader changes; a GPU hang logs the
+  user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.

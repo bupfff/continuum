@@ -756,7 +756,8 @@ pub struct CacheOptions {
     pub glossy_rays: bool,
     /// Experiments only: rays cast while shading (glossy reflections)
     /// through hardware ray queries where the camera's are (on by
-    /// default); off, through the compute hierarchy.
+    /// default; with movers, through their structure too, M50); off,
+    /// through the compute hierarchy.
     #[doc(hidden)]
     pub hardware_shading: bool,
     /// With a sky: the spacing (in each geometry's own units) of the grid on

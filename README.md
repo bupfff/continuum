@@ -233,6 +233,7 @@ Selected numbers (1280×720, Apple M4, release builds):
 | No stale light after motion: a character standing away from where it was loaded, under another mover's shadow | 0.000–0.002% from a cold start (2.3–7.1% before) | M47 G1 |
 | No stale light after motion: a mover's own pages out of view | the cache equal to a re-bake once settled (43–840 values off before); edits still exact | M48 G1 |
 | An update after many movers stop, against starting over (1–4,096 of 4,096 cubes) | within 1% in 0.107–0.565× a cold start's time (2.0–2.8× before for 16 or more), by swapping deferred pages for coarser ones; no frame worse than the stop's | M49 G1 |
+| Shading with movable objects through ray queries (Sponza with a plant and a curtain movable) | 0.59× the settled frame (45 → 27 ms), the same image and error against Cycles; an edit's worst frame 82 ms (101 ms before); small scenes about 1 ms more | M50 G1 |
 
 ### How it compares
 
@@ -480,6 +481,7 @@ starts moving (M44), Sponza's first seconds from cold back (M45) and
 its settling after a walk (M46, 26–31 s against a 30 s bar), no stale
 light from a standing character or a mover's pages out of view (M47,
 M48), an update after many movers stop faster than starting over (M49),
+scenes with movers shaded through ray queries (M50),
 each frame's error against
 every bounce with a 95% bound (M39 G1), a bake that stops at an error you
 ask for (G2), and after a large edit a fresh start where the cached light
