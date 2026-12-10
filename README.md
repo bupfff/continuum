@@ -60,6 +60,13 @@ works and is measured, but the API will change.
 | **Not yet** | Bounce light from moving lights, phones and the web, a stable API. See [Where it stands](#where-it-stands). |
 | **License** | Free for noncommercial use ([PolyForm Noncommercial 1.0.0](LICENSE.md)). Commercial use needs a license from Penumbral Labs: [open an issue](https://github.com/bupfff/continuum/issues). |
 
+> **Feedback wanted.** Continuum has only been measured on Apple silicon so
+> far. If you have a Windows PC or an NVIDIA or AMD GPU, the most useful
+> thing you can do is run it and
+> [tell us how it went](https://github.com/bupfff/continuum/issues/new?template=tried-it.yml),
+> whether it worked or not. Questions, ideas and renders go in
+> [Discussions](https://github.com/bupfff/continuum/discussions).
+
 ## Gallery
 
 Real assets opened as they are, with the viewer's defaults (an object in the
@@ -540,6 +547,12 @@ The design and an honest status live in [docs/DESIGN.md](docs/DESIGN.md)
 
 Work proceeds in milestones of gates: M0 tested the core bets in 2D, M1 in
 3D on the CPU, and M2 onward on the GPU.
+
+**Built with AI assistance.** Continuum is developed with heavy help from
+Claude, Anthropic's AI model, across the code, the gates and the
+documentation; commits it worked on say so in a `Co-Authored-By` line. The
+gates apply either way: no claim goes in this README until it has been
+measured against Cycles.
 
 **Ideas it builds on.** Cone tracing (Amanatides 1984), coverage masks
 (Carpenter's A-buffer, 1984), voxel cone tracing (Crassin et al. 2011),

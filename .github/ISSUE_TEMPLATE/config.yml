@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions, ideas and showing what you made
+    url: https://github.com/bupfff/continuum/discussions
+    about: Ask how something works, suggest a direction, or share renders in Discussions.
