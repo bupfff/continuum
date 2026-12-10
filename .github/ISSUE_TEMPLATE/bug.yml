@@ -1,0 +1,50 @@
+name: Bug report
+description: Something renders wrong, crashes, or doesn't match what the docs say.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      description: The command you ran, the scene or glTF file (a link if you can share it), and the settings in the viewer's panel.
+      placeholder: |
+        1. cargo run --release -p viewer -- scene.glb
+        2. Lighting: outdoor HDRI
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: "e.g. v0.3.2, or the output of git rev-parse --short HEAD"
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshots
+  - type: textarea
+    id: logs
+    attributes:
+      label: Terminal output
+      render: text
