@@ -52,6 +52,7 @@ Measured on an Apple M4 MacBook Air (fanless) at 1280×720:
 | A mover's own pages out of view, once settled | no value off a re-bake (43–840 before), edits still exact | M48 G1 |
 | An update after many movers stop (1–4,096 of 4,096 cubes) | within 1% in 0.107–0.565× a cold start's time (2.0–2.8× before for 16 or more), no frame worse than the stop's | M49 G1 |
 | Shading with movers through ray queries | Sponza with a plant and a curtain movable 0.59× the settled frame (45 → 27 ms), the same image; small scenes with movers about 1 ms more | M50 G1 |
+| Settling while the view is still (`still_frame_ms`) | five edits 0.55× the time; nine scenes from cold 0.17–0.77× (Sponza 35 → 12.5 s), the same image within 0.34%; moving medians unchanged, p99 up to 1.16× (BrainStem) | M52 G1 (failed on that p99), G2 |
 
 **Where a frame's time goes** (M41, the scorecard's eight scenes): once
 the light has settled, a frame is its camera passes (the bake takes 0%).
@@ -94,7 +95,10 @@ work the cache keeps.
   edits (moving a plant or a light, adding one, recolouring), 0.32–0.61×
   where the change spreads through bounce light (a crate moved in a room
   lit by bounce light, a door opened, a wall or curtain deleted), and
-  settles within 0.3% of it (M38 gate 2). No frame after an edit is
+  settles within 0.3% of it (M38 gate 2). Since M52 a still view settles
+  sooner, after edits (0.55× the time over five of these; deleting
+  Sponza's curtain 2.7–3.9 s) and from cold alike, so those last take
+  0.39–1.23× of a cold start's. No frame after an edit is
   further from the settled image than the one before it: pixels with no
   page yet are lit by a few rays (one to each light, four for sky and
   bounce) until their pages land, while at most 5% of the pixels lack a
@@ -646,6 +650,13 @@ For a window, see `apps/viewer`, which flies through a file with
     b×b, set `error_block` to b. Reflections beyond the lights' are not
     probed: on glossy scenes the report says too little (textured Sponza
     about half).
+  - `cache_options.still_frame_ms` (M52; 50 by default, 0 for off): while
+    the camera is still and nothing changes, but lighting is still
+    settling, frames may take this long (or 2.5 times what they take
+    without a bake, up to 70 ms), and the bake gets up to four times
+    `bake_budget`. The first change returns frames to `frame_target_ms`
+    before that frame's bake is planned. Set 0 where a still view must keep
+    its frame rate, say under an animated interface drawn in the same loop.
   - `cache_options.error_target` (experimental, M30; 0 by default) sets
     an error from the settled image to aim for, say 0.02. The probes then
     estimate that error (`settle_estimate`, `settle_bound`; bounce light

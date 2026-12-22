@@ -2390,6 +2390,14 @@ conversation):
   *Parked 2026-12-07 after M38 G2* (`m38-gate2.md`): exact, interactive
   and without broken frames, but edits that spread through bounce light
   miss the local bar (levers in §3.8).
+  *The baselines, 2026-12-22* (M51 G2, `m51-gate2.md`): **"minutes of
+  baking" does not hold for these scenes.** On the same laptop GPU Cycles
+  re-bakes them in 0.6–7.7 s, and its denoised one-sample preview is ready
+  0.3–0.4 s after an edit and nearer the converged image than ours in all
+  seven. What ours has over the preview is the moving view (7× less time a
+  frame in Sponza, 34× in the leak scene), re-colouring lights (one frame),
+  and no noise or denoiser. The case for editors rests on those; edits that
+  spread through bounce light must settle sooner (M52).
 - **P2, an error model with bounce light** (use 2; experiment 5). The
   probes' bound extended to bounce light; estimated against actual error
   (against Cycles) across scenes, motion and edits; then the bound drives
@@ -2430,31 +2438,26 @@ known, skipped on Metal, a binding each to drop when needed); `smoke`
 (33 scene-and-option runs, 1.4 min); the 60 hand-kept lists replaced by
 naga's (all matched); `noise` (A/A ratios per scene).
 
-### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
+### 3.8 Next steps, in order (updated 2026-12-22)
 
-**Start here (updated 2026-12-08, after M50 gate 1; v0.3.2 + M35–M50).**
+**Start here (updated 2026-12-22, after M52 gate 2; v0.3.2 + M35–M52).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
-  (§3.9). P1 (M38) parked: edits exact, but edits that spread through
-  bounce light miss 0.25× (E8 0.354×, E1 0.250× at M50 G1). P2 (M39)
-  done. P3 (M40) failing 3 of 6; its criterion 5 closed by M49. P4 (M41)
-  passed. M42–M45 and M47–M50 passed; M46 failed by a second. M50:
-  scenes with movers shade through ray queries (Sponza with movers
-  0.59× a settled frame).
-- **Next:** (1) M40's lever 1, exact unions within a light cone's bins
-  (one layer of bars 17.5% from Cycles, dense clutter up to 6.4%): masks
-  per bin (§3.2's bits; Schwarz and Stamminger 2007) instead of, or
-  beside, float coverage combined as independent occluders. (2) Levers 2
-  (aggregates with a stated error) and 4 (hard edges), then P1's.
-  (3) Sponza's bake rate: a cost per mip band fits no better (M50), the
-  spread is per page.
-- **Pitfalls:** `verify_cache` checks only unmarked pages (deferred ones
-  are skipped; `m43_dev` `VERIFY=2`). A p99 over 120 moving frames is
-  frame 1. Paired settling with an odd number of swapped starts leans
-  against the side second in more of them (M42). Small scenes with movers
-  pay about 1 ms for the movers query's code (M50). `cargo fmt --all`
-  (twice), clippy, `smoke` after shader changes; a GPU hang logs the
-  user out.
+  (§3.9). M51 (G1, G2 failed) corrected P1's claim: Cycles re-bakes our
+  scenes in seconds and its denoised preview beats most edits; ours leads
+  while the view moves. M52 gives a still view's frames to its lighting
+  (`still_frame_ms`, on; G2 passed): edits 0.55×, cold starts
+  0.17–0.77×.
+- **Next:** (1) Release 0.4.0 (branch `release-0.4.0`; the user tags it).
+  (2) P5 on a cloud or Windows NVIDIA machine once the user has funds
+  (after Christmas 2026). (3) Sponza's start view (39.5% from
+  Cycles: displaced sun edges, blotchy arches; `m51-development.md`),
+  then M40's lever 1 (exact unions within a light cone's bins).
+- **Pitfalls:** a p99 over 120 moving frames is one frame. The foliage's
+  moving median has two modes (6.5 and 10 ms). Check Spotlight's processes
+  before timing. `verify_cache` skips deferred pages (`m43_dev`
+  `VERIFY=2`). `cargo fmt --all` (twice), clippy, `smoke` after shader
+  changes; a GPU hang logs the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.
@@ -3264,6 +3267,8 @@ let frame = renderer.render(&camera); // frame.image, frame.certified_error
 | M48 a moved object's pages out of view (M47's caveat) | A moved object's own pages out of view keep no stale light once the cache settles | G1 (stub 2026-12-08, `m48_gate1.rs`; A deferred for their light alone, B hidden-for-sky pages invalid and others' skies marked changed): `room3d::standing`'s plate over 1–90 frames, B's cache exact and its image within 0.1% of a cold start's looking at the plate; M38 gate 2's criteria 1 and 4; the scorecard's movers and characters settled and moving median ≤1.05×, p99 ≤1.20×, images within 0.5%. Development (`m48-development.md`): under a sky only; after a jump the sky from before (a deferred page re-baked at rest for its lights alone), after a path the light of an earlier frame (a page hidden for its sky kept that mark when deferred, and the sky's re-bake cleared it); `CacheOptions::own_skies`, on. G1 **passed** 2026-12-08 (`docs/results/m48-gate1.md`): stale values A 0–840 → B 0 in every run (images 0.000–0.048% on both sides: the stale pages are coarse); M38 G2's edits exact (E7 0.018%) and unbroken; settled 0.999–1.000×, moving median 0.976–1.023×, p99 1.001–1.062× |
 | M49 coarse first after large moves (M40 G1's criterion 5) | An update after movers stop never costs more than starting over | G1 (2026-12-08, `m49_gate1.rs`; A deferred pages re-baked at their fine level, B coarse first): M40's D (4,096 cubes, M = 1, 16, 64, 256, 4,096 moving 2 s, then stopping) B's t_after ≤1.0× t_cold (M = 1 ≤0.25×), settled within 0.5%, no frame after the stop worse than 1.1× the stop frame's, frames <100 ms; M38 gate 2's criteria 1 and 4; the scorecard's movers and characters settled and moving median ≤1.05×, p99 ≤1.20×, images within 0.5%. Development (`m49-development.md`): a plain drop is a cold start of most of the view and no faster (1.3–1.4×), and shows unshadowed light for two frames; asking for each deferred page's page two mips coarser and swapping it in once baked, the cap protected for 32 frames (`CacheOptions::deferred_restart`, half the view; M = 16 and 256 held out). G1 **passed** 2026-12-08 (`docs/results/m49-gate1.md`): t_after/t_cold A 0.115–2.770× → B 0.107×, 0.536×, 0.552×, 0.565×, 0.470× (0.109–0.118 s); settled 0.000%; worst after the stop 1.000× the stop frame's; frames ≤44.9 ms; settled 0.999–1.000×, moving median 0.990–1.014×, p99 0.843–1.005×. Caveats: full settling 0.73–1.44 s (A 0.5–0.6 s) |
 | M50 shading through ray queries with movers | A scene shades the same way whether or not its objects are movable | G1 (stub 2026-12-08, `m50_gate1.rs`; A compute shading, M49's path with movers; B `hwm_vc_shade`, rays through `scene_as` then `movers_as`): Sponza with movers settled ≤0.75× A; the scorecard's movers, fox and brainstem settled ≤1.35×, moving median ≤1.25×, p99 ≤1.30×; images within 0.5% of A's; against Cycles ≤A + 0.25 points; M38 gate 2's criteria 1, 3 and 4 under B over its full benchmark. Development (`m50-development.md`): a cost per mip band fits Sponza no better (98% of units in bands ≤6); Sponza with movers 44.1 → 26.2 ms, M38's E7 worst frame 99.5 → 56.3 ms; small scenes 1.20–1.23× settled, mostly the second query's code in the kernel. G1 **passed** 2026-12-08 (`docs/results/m50-gate1.md`): Sponza with movers settled 0.593× (25.5–27.4 ms against 43.3–45.7), moving median 0.728×; small scenes settled 1.157–1.183×, moving median 0.996–1.129×, p99 0.881–1.095×; images within 0.226% of A's; against Cycles +0.001 points at most; M38 gate 2 in full under B: criteria 1, 3 (worst frame 81.7 ms, E7) and 4 pass (its criterion 2 still fails: E8 0.354×, E1 0.250×). Caveats: about 1 ms a settled frame in small scenes with movers |
+| M51 against Cycles' bake and preview (§3.9, P1) | What an edit costs beside a re-bake and a path-traced preview on the same machine, at matched quality | G1 (stub 2026-12-22, `m51_gate1.rs`; M38's seven edits with fixed lights and two walks; Blender 5.2's Cycles on the same GPU, scene and kernels already loaded, plain and denoised, the cheapest setting as near its converged reference as our settled image): references converged, times within 1.5× over three runs; three claims reported as supported or not: an edit ≤0.1× a re-bake, ≤1.0× a preview, a moving frame ≤0.1× a preview (≤0.5× without its fixed cost). G1 **failed** 2026-12-22 (`docs/results/m51-gate1.md`): Blender crashed after 4 min, nothing measured. G2 the same, crashed Blender runs repeated: **failed** 2026-12-22 (`docs/results/m51-gate2.md`) on times repeating within 1.5× (references 0.91–1.02×, pass); **no claim supported**: edits 0.01–3.58× a re-bake (which takes 0.6–7.7 s, not minutes) and 0.02–28.1× a denoised preview (0.28–0.39 s, and nearer Cycles in every edit); a moving frame 0.029× a preview in the leak scene, 0.143× in Sponza. Ours is ahead while the view moves and when a light is re-coloured |
+| M52 edits through bounce light settle sooner (P1; M38's parked criterion 2) | A still view's frames go to its lighting | G1 (stub 2026-12-22, `m52_gate1.rs`; A `still_frame_ms` 0, B 50: from two frames after the last change, while work waits, frames up to 50–70 ms and the bake budget up to 4×): E8 ≤0.65×, five edits summed ≤0.75×; Sponza from cold ≤0.70×, no scene slower; images within 0.5%; moving median ≤1.10×, p99 ≤1.20×; an interrupting move's frames ≤1.15×; M38 gate 2's criteria 1, 3 and 4. Development (`m52-development.md`): bounce re-bakes take 4.7× a sky re-bake's time a unit in Sponza, so they are planned by their own measured cost (frames of 157 ms before). G1 **failed** 2026-12-22 (`docs/results/m52-gate1.md`) on BrainStem's p99 alone, 1.280× (one frame a start; not repeated in eight more runs a side, 73 → 66 ms); the rest passed: E8 0.574× (4.77 → 2.74 s), the edits 0.548×, Sponza from cold 0.357× (35.1 → 12.5 s), the other scenes from cold 0.165–0.769×, images within 0.335%, worst frame after an edit 92 ms. G2 (stub 2026-12-22, `m52_gate2.rs`; that criterion alone, the same code and bars, 1,440 frames a side and scene): **passed** 2026-12-22 (`docs/results/m52-gate2.md`): moving medians 0.979–1.010×, p99 0.941–1.019×, BrainStem 1.160× (over in three starts of four: may be real) |
 
 ## 7. Benchmark protocol
 

@@ -90,6 +90,10 @@ impl Session {
                     "no bounce" => options.bounce = false,
                     "no hit rays" => options.cache_options.hit_rays = false,
                     "" => {}
+                    // "overrun 1.5": `CacheOptions::floor_overrun` (M52).
+                    w if w.starts_with("overrun ") => {
+                        options.cache_options.floor_overrun = w[8..].parse().expect("a number");
+                    }
                     w => panic!("unknown M38_OPT {w}"),
                 }
             }

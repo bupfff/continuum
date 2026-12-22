@@ -107,6 +107,8 @@ pub struct Case {
     pub error_target: Option<f32>,
     /// `CacheOptions::cost_model` instead of the default (M42 gate 1).
     pub cost_model: Option<bool>,
+    /// `CacheOptions::still_frame_ms` instead of the default (M52).
+    pub still_frame_ms: Option<f32>,
     /// `RendererOptions::refit_deforming` instead of the default (M43 gate
     /// 1).
     pub refit: Option<bool>,
@@ -267,6 +269,9 @@ impl Case {
         }
         if let Some(h) = self.hardware_shading {
             cache_options.hardware_shading = h;
+        }
+        if let Some(ms) = self.still_frame_ms {
+            cache_options.still_frame_ms = ms;
         }
         if let Some(c) = self.cost_model {
             cache_options.cost_model = c;
@@ -593,6 +598,7 @@ pub fn gltf_case(
         request_split: None,
         error_target: None,
         cost_model: None,
+        still_frame_ms: None,
         refit: None,
         sky_cull: None,
         catchup_edits: None,
@@ -671,6 +677,7 @@ pub fn field_case() -> Case {
         request_split: None,
         error_target: None,
         cost_model: None,
+        still_frame_ms: None,
         refit: None,
         sky_cull: None,
         catchup_edits: None,
@@ -744,6 +751,7 @@ pub fn foliage_case() -> Case {
         request_split: None,
         error_target: None,
         cost_model: None,
+        still_frame_ms: None,
         refit: None,
         sky_cull: None,
         catchup_edits: None,
@@ -938,6 +946,7 @@ pub fn leak_case() -> Case {
         request_split: None,
         error_target: None,
         cost_model: None,
+        still_frame_ms: None,
         refit: None,
         sky_cull: None,
         catchup_edits: None,
@@ -1016,6 +1025,7 @@ pub fn room_case(with_movers: bool) -> Case {
         request_split: None,
         error_target: None,
         cost_model: None,
+        still_frame_ms: None,
         refit: None,
         sky_cull: None,
         catchup_edits: None,

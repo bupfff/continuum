@@ -241,6 +241,7 @@ Selected numbers (1280×720, Apple M4, release builds):
 | No stale light after motion: a mover's own pages out of view | the cache equal to a re-bake once settled (43–840 values off before); edits still exact | M48 G1 |
 | An update after many movers stop, against starting over (1–4,096 of 4,096 cubes) | within 1% in 0.107–0.565× a cold start's time (2.0–2.8× before for 16 or more), by swapping deferred pages for coarser ones; no frame worse than the stop's | M49 G1 |
 | Shading with movable objects through ray queries (Sponza with a plant and a curtain movable) | 0.59× the settled frame (45 → 27 ms), the same image and error against Cycles; an edit's worst frame 82 ms (101 ms before); small scenes about 1 ms more | M50 G1 |
+| Settling while the view is still (frames up to 50–70 ms until the light settles, back at the first change) | five edits in 0.55× the time (deleting Sponza's curtain 4.8 → 2.7 s); nine scenes from cold 0.17–0.77× (Sponza 35 → 12.5 s); the same image within 0.34%; moving frames' medians unchanged, their p99 up to 1.16× (BrainStem) | M52 G1 (failed on that p99), G2 |
 
 ### How it compares
 
@@ -497,11 +498,17 @@ starts moving (M44), Sponza's first seconds from cold back (M45) and
 its settling after a walk (M46, 26–31 s against a 30 s bar), no stale
 light from a standing character or a mover's pages out of view (M47,
 M48), an update after many movers stop faster than starting over (M49),
-scenes with movers shaded through ray queries (M50),
+scenes with movers shaded through ray queries (M50), a still view's
+frames given to its lighting (M52: five edits in 0.55× the time, Sponza's
+cold start 35 → 12.5 s),
 each frame's error against
 every bounce with a 95% bound (M39 G1), a bake that stops at an error you
 ask for (G2), and after a large edit a fresh start where the cached light
-is worse than none (G3). Compatibility work and the showcase scene are
+is worse than none (G3). Measured beside Blender's Cycles on the same
+laptop (M51), these scenes re-bake in 0.6–7.7 s, and a denoised
+path-traced preview is ready 0.3–0.4 s after an edit, sooner than ours
+after most edits and nearer the converged image; ours takes 1/7 to 1/34
+of the preview's time a frame while the view moves. Compatibility work and the showcase scene are
 paused meanwhile.
 
 The longer aim is to be excellent at three things: **scale, detail and

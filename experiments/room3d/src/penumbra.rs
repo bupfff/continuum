@@ -108,6 +108,7 @@ pub fn case(ground: f32, with_cube: bool, area_texels: bool, spread: Option<bool
         request_split: None,
         error_target: None,
         cost_model: None,
+        still_frame_ms: None,
         refit: None,
         sky_cull: None,
         catchup_edits: None,

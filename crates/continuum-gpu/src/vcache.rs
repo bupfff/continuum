@@ -147,6 +147,17 @@ const MAX_PROBES: u32 = 8192;
 /// none, and the read-back frames with nothing pending before the probes
 /// stop.
 const DIAL_BUDGET: u32 = 8;
+/// The still push (`CacheOptions::still_frame_ms`, M52): how many times
+/// `bake_budget` the budget's cap rises to, the frames without a change
+/// before it starts, and the frames after which it gives up (a view that
+/// never settles must not hold its frames long for ever).
+const STILL_BUDGET: u32 = 4;
+const STILL_AFTER: u32 = 2;
+const STILL_MOST: u32 = 600;
+/// Where rendering alone takes much of `still_frame_ms`: the frames it may
+/// take in its own time, up to a ceiling (ms).
+const STILL_FRAMES: f32 = 2.5;
+const STILL_CEILING: f32 = 70.0;
 const DIAL_PROBES: u32 = 512;
 const QUIET_FRAMES: usize = 8;
 /// The error stop's check (M39 gate 2): held frames whose probes pool.
@@ -681,6 +692,16 @@ pub struct CacheOptions {
     /// With `error_target`: the frame period the dial may raise frames to,
     /// in milliseconds (50 by default).
     pub error_frame_ms: f32,
+    /// While the camera holds still and nothing moves, deforms or is
+    /// re-coloured, and the cache has work waiting, the frame period the
+    /// bake may fill, in milliseconds (M52; 0: off), its budget up to four
+    /// times `bake_budget`: only the lighting's settling shows in such
+    /// frames, so they go to it. The first change returns the frame target
+    /// and budgets before its own frame is planned; given up after 600
+    /// frames without one. Where rendering alone takes more than 20 ms, 2.5
+    /// times that instead, at most 70 ms: with Sponza's camera passes at
+    /// 24-36 ms, the bake had 3-18 ms of each frame after an edit.
+    pub still_frame_ms: f32,
     /// The error stop (M39 gate 2; 0, the default: off): ε, the shown
     /// image's relative RMSE from the scene's lighting with every bounce
     /// (the probes' report with `error_paths`; with none, from its direct
@@ -947,6 +968,7 @@ impl Default for CacheOptions {
             error_block: 1,
             error_target: 0.0,
             error_frame_ms: 50.0,
+            still_frame_ms: 50.0,
             error_stop: 0.0,
             error_direct: false,
             glossy_rays: true,
@@ -1861,6 +1883,18 @@ pub(crate) struct VirtualCache {
     /// and the frame it last changed; whether this frame runs the probes.
     slot_baked: Vec<u32>,
     dial: f32,
+    /// The still push (M52), 0 to 1; whether something changed since the
+    /// last frame planned, and the last frame something did.
+    still: f32,
+    still_touched: bool,
+    still_since: u32,
+    /// Bounce re-bakes (M52): the units spent on them this frame, those of
+    /// the last four (by frame), their measured cost (ms a unit; 0: not
+    /// yet) and the longest frame planned (ms).
+    bounce_spent: u32,
+    bounce_of: [u32; 4],
+    bounce_cost: f32,
+    longest_ms: f32,
     view: [u32; 7],
     view_frame: u32,
     probing: bool,
@@ -2607,6 +2641,13 @@ impl VirtualCache {
             sky_rebaked: 0,
             slot_baked: vec![0; options.pages as usize],
             dial: 0.0,
+            still: 0.0,
+            still_touched: false,
+            still_since: 0,
+            bounce_spent: 0,
+            bounce_of: [0; 4],
+            bounce_cost: 0.0,
+            longest_ms: 0.0,
             view: [0; 7],
             view_frame: 0,
             probing: false,
@@ -2829,28 +2870,80 @@ impl VirtualCache {
     }
 
     /// The most the bake budget may reach: `bake_budget`, or with the
-    /// error-first dial `DIAL_BUDGET` times it (M30).
+    /// error-first dial `DIAL_BUDGET` times it (M30), or while the view is
+    /// still `STILL_BUDGET` times (M52).
     fn budget_most(options: &CacheOptions) -> u32 {
-        if options.error_target > 0.0 {
-            options.bake_budget.saturating_mul(DIAL_BUDGET)
-        } else {
-            options.bake_budget
-        }
+        options
+            .bake_budget
+            .saturating_mul(if options.error_target > 0.0 {
+                DIAL_BUDGET
+            } else if options.still_frame_ms > 0.0 && options.frame_target_ms > 0.0 {
+                STILL_BUDGET
+            } else {
+                1
+            })
     }
 
-    /// The bake budget's cap with the dial's push (M30).
+    /// The bake budget's cap with the dial's push (M30) and the still one
+    /// (M52).
     fn bake_cap(&self) -> f32 {
-        let base = self.options.bake_budget as f32;
-        base + (Self::budget_most(&self.options) as f32 - base) * self.dial
+        let push = |most: u32, by: f32| 1.0 + (most - 1) as f32 * by;
+        self.options.bake_budget as f32
+            * push(DIAL_BUDGET, self.dial).max(push(STILL_BUDGET, self.still))
+    }
+
+    /// The still push (M52), before the frame is planned: up while nothing
+    /// changes and work waits, gone at once when something does.
+    fn still_update(&mut self) {
+        let changed = std::mem::take(&mut self.still_touched)
+            || self.view_frame == self.frame
+            || self.lagging;
+        if changed {
+            self.still_since = self.frame;
+        }
+        let rest = self.frame - self.still_since;
+        self.still = if self.options.still_frame_ms > 0.0
+            && self.options.frame_target_ms > 0.0
+            && (STILL_AFTER..STILL_MOST).contains(&rest)
+            && !self.held()
+            && !self.quiet()
+        {
+            (self.still + 0.25).min(1.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Whether another bounce re-bake may be planned this frame. While the
+    /// still push is on (M52), by their own cost: in Sponza their units take
+    /// 1.85 µs and a sky re-bake's 0.39, and the budget the skies had grown
+    /// to made the first frames of bounce re-bakes 150 ms, before the cost
+    /// model followed. Until measured, `bake_budget`'s worth.
+    fn bounce_room(&self) -> bool {
+        if self.still == 0.0 {
+            return true;
+        }
+        if self.bounce_cost <= 0.0 {
+            return self.bounce_spent < self.options.bake_budget;
+        }
+        let m = &self.model;
+        // (Not less the model's latency: the measured cost holds it.)
+        let left = self.longest_ms - m.render - m.rest;
+        let others = m.cost * self.spent.saturating_sub(self.bounce_spent) as f32;
+        others + self.bounce_cost * self.bounce_spent as f32
+            <= left.max(self.bounce_cost * MIN_BUDGET)
     }
 
     /// A limit in milliseconds with the dial's push toward
-    /// `error_frame_ms` (0 stays 0: no limit).
+    /// `error_frame_ms` and the still one toward `still_frame_ms` (0 stays
+    /// 0: no limit).
     fn dialed_ms(&self, ms: f32) -> f32 {
         if ms <= 0.0 {
             return ms;
         }
-        ms + (self.options.error_frame_ms.max(ms) - ms) * self.dial
+        let toward = |to: f32, by: f32| ms + (to.max(ms) - ms) * by;
+        toward(self.options.error_frame_ms, self.dial)
+            .max(toward(self.options.still_frame_ms, self.still))
     }
 
     /// Whether deforming objects' lighting is catching up this frame (M30:
@@ -2933,6 +3026,7 @@ impl VirtualCache {
     /// a deforming pose, the size.
     pub(crate) fn touch(&mut self) {
         self.touched = true;
+        self.still_touched = true;
     }
 
     /// Whether the bake is stopped this frame (the error stop holds the
@@ -4369,6 +4463,7 @@ impl VirtualCache {
                 (self.dial - 0.125).max(0.0)
             };
         }
+        self.still_update();
         let cap_most = self.bake_cap();
         let target = self.dialed_ms(self.options.frame_target_ms);
         // A fixed budget (no frame target) takes the dial's cap whole.
@@ -4426,7 +4521,20 @@ impl VirtualCache {
         let floor_period = self.floor_period;
         let overrun = self.options.floor_overrun.max(0.0);
         let ceiling = self.options.frame_ceiling_ms;
+        // A still view (M52): up to `STILL_FRAMES` times what a frame takes
+        // with little or nothing to bake.
+        let alone = if floor_known {
+            floor_period
+        } else {
+            self.quiet_period
+        };
+        let still = self.still;
+        let rested = |l: f32| {
+            let most = (STILL_FRAMES * alone).min(STILL_CEILING);
+            l + (most - l).max(0.0) * still
+        };
         let limit = |l: f32| {
+            let l = rested(l);
             if overrun > 0.0 && floor_known && floor_period > l {
                 let over = (1.0 + overrun) * floor_period;
                 if ceiling > 0.0 {
@@ -4522,11 +4630,16 @@ impl VirtualCache {
                 self.cap = (self.budget.min(self.cap) * budget_ms / period).max(floor);
             } else if period < 0.85 * budget_ms {
                 // Faster while the dial pushes.
-                let grow = if self.dial > 0.0 { 1.25 } else { 1.05 };
+                let grow = if self.dial > 0.0 || self.still > 0.0 {
+                    1.25
+                } else {
+                    1.05
+                };
                 self.cap = (self.cap * grow).min(cap_most);
             }
             self.budget = self.budget.min(self.cap);
         }
+        self.longest_ms = limit(target);
         let evicting = Instant::now();
         self.refresh_pinned();
         if let Some((frame, _)) = &self.used_pending
@@ -4546,6 +4659,7 @@ impl VirtualCache {
         } else {
             self.plan(device, requests);
         }
+        self.bounce_of[(self.frame % 4) as usize] = self.bounce_spent;
         // The movers' re-bake of pages in view and the moving lights' ledger
         // (M38): what fits half the time from quiet frames' period to the
         // longest frame planned (`error_frame_ms`, or what frames take with
@@ -4562,7 +4676,19 @@ impl VirtualCache {
         // budget (M38: at the time's share, 9 pages a frame, Sponza's 6,000
         // deferred by an edit took 170 frames).
         let at_rest = self.last_motion + 1 < self.frame;
-        let resting = if at_rest { self.budget as u32 } else { 0 };
+        // While the still push is on (M52), what the plan left of the budget
+        // or `bake_budget`: twice the pushed budget made Sponza's frames
+        // 96 ms.
+        let budget = self.budget as u32;
+        let resting = if !at_rest {
+            0
+        } else if self.still > 0.0 {
+            budget
+                .saturating_sub(self.spent)
+                .max(budget.min(self.options.bake_budget))
+        } else {
+            budget
+        };
         let longest = limit(target).max(self.options.error_frame_ms);
         self.rebake_cap = match self.rebake_cost {
             Some(cost) if self.quiet_period > 0.0 && target > 0.0 => {
@@ -4828,6 +4954,17 @@ impl VirtualCache {
                     let rest = (self.frame_bound[(frame % 4) as usize] && period > 0.0)
                         .then(|| (period - bake - render - record.gpu_cells_ms).max(0.0));
                     self.model.add(record.spent as f32, bake, render, rest);
+                    // Bounce re-bakes' own cost (M52), from frames that
+                    // baked little else.
+                    let bounce = self.bounce_of[(frame % 4) as usize];
+                    if bounce >= 1000 && bounce as f32 >= 0.8 * record.spent as f32 {
+                        let each = bake / record.spent as f32;
+                        self.bounce_cost = if self.bounce_cost > 0.0 {
+                            0.5 * (self.bounce_cost + each)
+                        } else {
+                            each
+                        };
+                    }
                     self.model_frame = frame;
                 }
             }
@@ -5618,6 +5755,7 @@ impl VirtualCache {
 
     fn plan(&mut self, device: &wgpu::Device, requests: Vec<([u32; 3], u32)>) {
         self.plan_clear();
+        self.bounce_spent = 0;
         // Resident pages shown without bounce samples, or wanted with more
         // bounces than they hold (M10 gate 25): schedule them, now.
         for (k, priority) in &requests {
@@ -5771,6 +5909,7 @@ impl VirtualCache {
         while self.options.indirect
             && !hold
             && share >= bounce
+            && self.bounce_room()
             && self.spent + bounce <= budget
             && self.bake_list.len() < budget as usize
             && let Some(slot) = self.bounce_queue.pop()
@@ -5916,6 +6055,7 @@ impl VirtualCache {
         let pending = self.hit_pending.front().map(|h| h.2);
         let frame = self.frame;
         while self.options.indirect
+            && self.bounce_room()
             && self.spent + bounce <= budget
             && self.bake_list.len() < budget as usize
             && self.retry.front().is_some_and(|&(_, due, wait)| {
@@ -6126,7 +6266,9 @@ impl VirtualCache {
         for s in 0..INDIRECT_SAMPLES {
             self.indirect_jobs.push([index, s | target << 8]);
         }
-        self.spent += self.distinct_samples(m, c, mip, page) * self.options.indirect_sample_cost;
+        let cost = self.distinct_samples(m, c, mip, page) * self.options.indirect_sample_cost;
+        self.spent += cost;
+        self.bounce_spent += cost;
     }
 
     /// Whether page (`m`, `c`, `mip`)'s texels may be listed for area rays:
