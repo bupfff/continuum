@@ -1,4 +1,9 @@
-//! M51 gate 1: Continuum's edits and moving views against what an artist
+//! M51 gate 2: gate 1 again, its criteria and claims unchanged. Gate 1 (this
+//! file as `m51_gate1.rs`, commit 2a6276c) failed with no criterion
+//! measured: Blender crashed at its second state. The one change: a Blender
+//! process that crashes is run again, and says so.
+//!
+//! Continuum's edits and moving views against what an artist
 //! uses today, timed on the same machine (P1's missing baseline).
 //!
 //! DESIGN §3.9 set the aim "correct lighting within N ms of any edit,
@@ -56,7 +61,7 @@
 //! `M51_REHEARSE=1`: one run of each instead of three. `M51_REFERENCES=1`:
 //! renders the references (untimed, kept for the runs after) and stops.
 //!
-//! `cargo run --release -p room3d --bin m51_gate1 | tee out/m51/gate1.out`
+//! `cargo run --release -p room3d --bin m51_gate2 | tee out/m51/gate2.out`
 
 use std::path::Path;
 use std::time::Instant;
@@ -187,7 +192,7 @@ fn main() {
     let repeats = if rehearse { 1 } else { 3 };
     let start = Instant::now();
     println!(
-        "M51 gate 1{}: edits and moving views against Cycles' bake and preview",
+        "M51 gate 2{}: edits and moving views against Cycles' bake and preview",
         if rehearse { " (rehearsal)" } else { "" }
     );
     type Build = Box<dyn Fn() -> Session>;
@@ -499,7 +504,7 @@ fn main() {
         s(c)
     );
     println!(
-        "M51 gate 1 {} ({:.1} min)",
+        "M51 gate 2 {} ({:.1} min)",
         if c1 && c2 { "PASSED" } else { "FAILED" },
         start.elapsed().as_secs_f64() / 60.0
     );

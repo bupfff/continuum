@@ -59,3 +59,20 @@ of four, and no 1-sample bakes, to keep the gate under an hour.
 **Not comparable, and said so:** the bake covers every surface from any
 view, ours only what has been seen, the preview only its view. A preview's
 frame is a still: the next camera move starts it again.
+
+## Before gate 1: is Sponza's 40% right?
+
+The rehearsal put our settled Sponza 39.5–40.1% from these references; the
+basics scorecard has 20.7%. Checked before the gate, nothing changed:
+- **The reference is right.** The scorecard's own script, on the same job at
+  128 samples, gives the same mean (0.00492) and 10.1% (its noise and the
+  plant moved 1 m).
+- **The view differs.** The scorecard measures the walk's end, the edits its
+  start. At the walk's end this harness finds our settled image 23.15% off,
+  at the start 39.48%.
+- **At the start the error is the sun's edges.** Sunlit cloth and stone
+  there are over 100× the image's mean; the edges of sun on the curtain,
+  the arches and the wall sit a few pixels from Cycles', and carry most of
+  the squared error (90% of the mean in the worst block, 2–10% over most of
+  the image). The dark undersides of the arches also show blotches Cycles
+  does not have.

@@ -174,17 +174,29 @@ pub fn run(
     let blender = std::env::var_os("BLENDER")
         .map(PathBuf::from)
         .unwrap_or_else(|| "/Applications/Blender.app/Contents/MacOS/Blender".into());
-    let out = Command::new(blender)
-        .args(["-b", "--factory-startup", "-noaudio", "--python"])
-        .arg(scripts.join("bake_baseline.py"))
-        .arg("--")
-        .arg(&spec)
-        .output()?;
-    let log = String::from_utf8_lossy(&out.stdout);
-    std::fs::write(
-        work.join("log.txt"),
-        format!("{log}\n{}", String::from_utf8_lossy(&out.stderr)),
-    )?;
+    // Blender 5.2 can abort while its threads load Metal kernels (a race in
+    // Cycles' `path_cache_get`, M51 gate 1's crash), before it measures
+    // anything: its process is then run again, whole, at most twice.
+    let mut log = String::new();
+    for attempt in 0..3 {
+        let out = Command::new(&blender)
+            .args(["-b", "--factory-startup", "-noaudio", "--python"])
+            .arg(scripts.join("bake_baseline.py"))
+            .arg("--")
+            .arg(&spec)
+            .output()?;
+        log = String::from_utf8_lossy(&out.stdout).into_owned();
+        std::fs::write(
+            work.join("log.txt"),
+            format!("{log}\n{}", String::from_utf8_lossy(&out.stderr)),
+        )?;
+        if log.contains("M51 done") {
+            break;
+        }
+        let kept = work.join(format!("log_failed_{attempt}.txt"));
+        std::fs::copy(work.join("log.txt"), &kept)?;
+        println!("Blender failed ({}): run again", kept.display());
+    }
     if !log.contains("M51 done") {
         return Err(io::Error::other(format!(
             "the baseline failed: {}",
