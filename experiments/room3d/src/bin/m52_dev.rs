@@ -8,7 +8,8 @@
 //! milliseconds a frame for the bake and the camera.
 //!
 //! `M52_ONLY=E8` one edit; `SESSION=leak|sponza`; `COLD=1` the cold start
-//! of each edit's scene too.
+//! of each edit's scene too; `STILL=0` (or another number of ms)
+//! `CacheOptions::still_frame_ms` instead of the default.
 //!
 //! `cargo run --release -p room3d --bin m52_dev`
 
@@ -73,6 +74,47 @@ fn report(label: &str, frames: &[Frame]) {
         frames.iter().map(|f| f.stats.visible_pages).max().unwrap(),
         frames.last().unwrap().stats.resident
     );
+    let mut worst: Vec<(usize, f64)> = frames.iter().map(|f| 1e3 * f.s).enumerate().collect();
+    worst.sort_by(|a, b| b.1.total_cmp(&a.1));
+    println!(
+        "   longest frames: {}",
+        worst
+            .iter()
+            .take(5)
+            .map(|(k, ms)| format!("{ms:.1} ms ({})", k + 1))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    // `NEAR_WORST=1`: the frames around the longest one, each on its line.
+    if std::env::var_os("NEAR_WORST").is_some() {
+        let at = worst[0].0;
+        for (k, f) in frames
+            .iter()
+            .enumerate()
+            .take(at + 6)
+            .skip(at.saturating_sub(8))
+        {
+            // (The statistics are the latest frame's read back, named.)
+            println!(
+                "   {:4} {:6.1} ms | read back {:5}: samples {:6} pages {:5} texels {:6} spent {:6} of {:6} bake {:5.1} camera {:5.1}",
+                k + 1,
+                1e3 * f.s,
+                f.stats.frame,
+                f.stats.indirect_samples,
+                f.stats.pages_baked,
+                f.stats.rebaked_texels,
+                f.stats.spent,
+                f.stats.budget,
+                f.stats.gpu_bake_ms,
+                f.stats.gpu_render_ms
+            );
+        }
+        return;
+    }
+    // `BRIEF=1`: no lines over the frames.
+    if std::env::var_os("BRIEF").is_some() {
+        return;
+    }
     println!(
         "   frame   time   error | samples  short pages  texels | spent/budget | bake  camera  frame ms"
     );
@@ -112,6 +154,7 @@ fn main() {
     let only = std::env::var("M52_ONLY").unwrap_or_default();
     let session = std::env::var("SESSION").unwrap_or_default();
     let cold = std::env::var_os("COLD").is_some();
+    let still = std::env::var("STILL").ok().and_then(|v| v.parse().ok());
     for (name, session) in [("leak", &session), ("sponza", &session)]
         .into_iter()
         .filter(|(n, s)| s.is_empty() || s.as_str() == *n)
@@ -127,6 +170,7 @@ fn main() {
         })
     {
         let mut case = session.case.clone();
+        case.still_frame_ms = still;
         let mut r = session.renderer(&case, (W, H));
         let view = target(&r, (W, H));
         settle(&mut r, case.camera, &view, 90.0, |_, _, _| {});
