@@ -67,6 +67,9 @@ The preview as near was the denoised 1-sample one in every edit.
 - E8 took 8.3 s here, and 5.1–5.7 s in the rehearsal and one development
   run with the same defaults. Ours ran after the baselines, on the warmer
   machine.
+- macOS's Spotlight indexing (`spotlightknowledged`) held one CPU core from
+  about 11:59, for the second half of this run (11:42–12:22); found after it.
+  It may be part of criterion 2's failure.
 - **In the baselines' favour:** the scene, kernels and ray-tracing
   structures were loaded, and the lightmap unwrapped, before timing; only
   the sample count that suffices counts; the better of two lightmap sizes;
