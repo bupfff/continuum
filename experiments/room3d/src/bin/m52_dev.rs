@@ -203,6 +203,16 @@ fn motion(name: &str, assets: &Path) {
             stats.iter().map(missing).fold(0.0, f64::max),
             100.0 * error
         );
+        let mut order: Vec<usize> = (0..ms.len()).collect();
+        order.sort_by(|&a, &b| ms[b].total_cmp(&ms[a]));
+        println!(
+            "|   longest moving frames: {} |",
+            order[..5]
+                .iter()
+                .map(|&k| format!("{:.1} ms ({})", ms[k], k + 1))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
 }
 
