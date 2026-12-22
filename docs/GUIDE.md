@@ -646,6 +646,13 @@ For a window, see `apps/viewer`, which flies through a file with
     b×b, set `error_block` to b. Reflections beyond the lights' are not
     probed: on glossy scenes the report says too little (textured Sponza
     about half).
+  - `cache_options.still_frame_ms` (M52; 50 by default, 0 for off): while
+    the camera is still and nothing changes, but lighting is still
+    settling, frames may take this long (or 2.5 times what they take
+    without a bake, up to 70 ms), and the bake gets up to four times
+    `bake_budget`. The first change returns frames to `frame_target_ms`
+    before that frame's bake is planned. Set 0 where a still view must keep
+    its frame rate, say under an animated interface drawn in the same loop.
   - `cache_options.error_target` (experimental, M30; 0 by default) sets
     an error from the settled image to aim for, say 0.02. The probes then
     estimate that error (`settle_estimate`, `settle_bound`; bounce light

@@ -2438,31 +2438,27 @@ known, skipped on Metal, a binding each to drop when needed); `smoke`
 (33 scene-and-option runs, 1.4 min); the 60 hand-kept lists replaced by
 naga's (all matched); `noise` (A/A ratios per scene).
 
-### 3.8 Next steps, in order (updated 2026-11-20, sixteenth session)
+### 3.8 Next steps, in order (updated 2026-12-22)
 
-**Start here (updated 2026-12-08, after M50 gate 1; v0.3.2 + M35–M50).**
+**Start here (updated 2026-12-22, after M52 gate 1; v0.3.2 + M35–M52).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
-  (§3.9). P1 (M38) parked: edits exact, but edits that spread through
-  bounce light miss 0.25× (E8 0.354×, E1 0.250× at M50 G1). P2 (M39)
-  done. P3 (M40) failing 3 of 6; its criterion 5 closed by M49. P4 (M41)
-  passed. M42–M45 and M47–M50 passed; M46 failed by a second. M50:
-  scenes with movers shade through ray queries (Sponza with movers
-  0.59× a settled frame).
-- **Next:** (1) M40's lever 1, exact unions within a light cone's bins
-  (one layer of bars 17.5% from Cycles, dense clutter up to 6.4%): masks
-  per bin (§3.2's bits; Schwarz and Stamminger 2007) instead of, or
-  beside, float coverage combined as independent occluders. (2) Levers 2
-  (aggregates with a stated error) and 4 (hard edges), then P1's.
-  (3) Sponza's bake rate: a cost per mip band fits no better (M50), the
-  spread is per page.
-- **Pitfalls:** `verify_cache` checks only unmarked pages (deferred ones
-  are skipped; `m43_dev` `VERIFY=2`). A p99 over 120 moving frames is
-  frame 1. Paired settling with an odd number of swapped starts leans
-  against the side second in more of them (M42). Small scenes with movers
-  pay about 1 ms for the movers query's code (M50). `cargo fmt --all`
-  (twice), clippy, `smoke` after shader changes; a GPU hang logs the
-  user out.
+  (§3.9). M51 (G1, G2 failed) corrected P1's claim: Cycles re-bakes our
+  scenes in seconds and its denoised preview beats most edits; ours leads
+  while the view moves. M52 gives a still view's frames to its lighting
+  (`still_frame_ms`, on): edits 0.55×, cold starts 0.17–0.77×; G1 failed
+  on one noisy p99.
+- **Next:** (1) `m52_gate2.rs`, that p99 over more frames; if it fails the
+  option goes off. (2) Release 0.4.0 (branch `release-0.4.0`; the user
+  tags it). (3) P5 on a cloud or Windows NVIDIA machine once the user has
+  funds (after Christmas 2026). Then Sponza's start view (39.5% from
+  Cycles: displaced sun edges, blotchy arches; `m51-development.md`) and
+  M40's lever 1 (exact unions within a light cone's bins).
+- **Pitfalls:** a p99 over 120 moving frames is one frame. The foliage's
+  moving median has two modes (6.5 and 10 ms). Check Spotlight's processes
+  before timing. `verify_cache` skips deferred pages (`m43_dev`
+  `VERIFY=2`). `cargo fmt --all` (twice), clippy, `smoke` after shader
+  changes; a GPU hang logs the user out.
 
 - **Decided 2026-11-28 (the user):** take `docs/REVIEW.md`'s order
   (§9) into phase 1, starting with E1.

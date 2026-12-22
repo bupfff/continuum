@@ -488,11 +488,18 @@ starts moving (M44), Sponza's first seconds from cold back (M45) and
 its settling after a walk (M46, 26–31 s against a 30 s bar), no stale
 light from a standing character or a mover's pages out of view (M47,
 M48), an update after many movers stop faster than starting over (M49),
-scenes with movers shaded through ray queries (M50),
+scenes with movers shaded through ray queries (M50), a still view's
+frames given to its lighting (M52: five edits in 0.55× the time, Sponza's
+cold start 35 → 12.5 s; its gate failed on one of six criteria, a noisy
+one, and is being measured again),
 each frame's error against
 every bounce with a 95% bound (M39 G1), a bake that stops at an error you
 ask for (G2), and after a large edit a fresh start where the cached light
-is worse than none (G3). Compatibility work and the showcase scene are
+is worse than none (G3). Measured beside Blender's Cycles on the same
+laptop (M51), these scenes re-bake in 0.6–7.7 s, and a denoised
+path-traced preview is ready 0.3–0.4 s after an edit, sooner than ours
+after most edits and nearer the converged image; ours takes 1/7 to 1/34
+of the preview's time a frame while the view moves. Compatibility work and the showcase scene are
 paused meanwhile.
 
 The longer aim is to be excellent at three things: **scale, detail and
