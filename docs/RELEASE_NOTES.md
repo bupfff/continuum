@@ -1,51 +1,71 @@
-Continuum 0.3.2 brings fabrics, studio lighting and animated characters
-to real-world files. Every number below is measured against Blender's
-Cycles (through Blender's own glTF importer) or the engine's own reference;
-the details are in `docs/results/assets-vs-cycles.md`.
+Continuum 0.4.0 is about change: moving, deleting and re-coloring things
+in a lit scene, and characters that move, without stale light left behind.
+It is also the first release with a Windows download. Every number below is
+measured on an M4 MacBook Air at 1280×720, against Blender's Cycles or
+against a fresh start of the engine itself; the details, failed tests
+included, are in `docs/results/`.
 
 **Try it on a Mac with Apple silicon:** paste this into Terminal, which
 installs Continuum Viewer into `~/Applications` and opens it:
 
     curl -fsSL https://raw.githubusercontent.com/bupfff/continuum/main/scripts/install_macos.sh | sh
 
-Or download `continuum-viewer-0.3.2-macos-arm64.zip` below, unzip it and
+Or download `continuum-viewer-0.4.0-macos-arm64.zip` below, unzip it and
 open the app; it is not notarized by Apple, so the first time macOS refuses
 a browser download: open System Settings → Privacy & Security, scroll down
-and click Open Anyway. Then drop a `.glb` or `.gltf` file on the window.
+and click Open Anyway.
 
-**Animated characters**
-- Animations now play under the sky and the studio or outdoor HDRIs: sky
-  light through the moving objects' own ray-tracing structure, and the sky
-  around them catching up within a few frames (`CacheOptions::sky_lag`):
-  an animated fox under a sky in 10.9 ms a frame instead of 78.
-- Fixed: moving or deforming objects could vanish from the image in the
-  viewer after a few frames (in 0.3.1 too).
-- A file's alternative clips of the same rig (Walk, Run) no longer play
-  at once.
+**Try it on Windows (experimental):** download
+`continuum-viewer-0.4.0-windows-x64.zip`, unzip the whole folder and open
+`Continuum Viewer.exe` (it is not signed: More info, then Run anyway). It
+builds and starts on Windows, but **nobody has run it on a real Windows GPU
+yet**. Whether it works or not,
+[tell us how it went](https://github.com/bupfff/continuum/issues/new?template=tried-it.yml);
+the README.txt inside says what to try and what to send.
 
-**Materials and lighting**
-- Sheen for fabrics (`KHR_materials_sheen`): a velvet sofa against Cycles
-  from 4.35% to 2.11% (relative RMSE).
-- Studio HDRIs: their softboxes and lamps become lights with exact soft
-  shadows (`RendererOptions::lights_from_environment`, which replaces
-  0.3.1's `sun_from_environment`; an outdoor HDRI's sun as before).
-- glTF import keeps primitives with different transmission, specular,
-  clear coat or sheen apart where they share a mesh.
-- Fixed: sunlight through walls onto what stands close in front of them
-  (Sponza's lion head and arches lit from behind the wall), from two
-  causes: large triangles behind a receiver lost to f32 clipping, and
-  bumps beside texels that face away from the light left unshadowed.
-  Sponza against Cycles under the sun and sky 65.4% → 46.4% (clamped
-  relative RMSE), about 6% longer to warm up.
-- Lights' reflections use the exact Fresnel curve for dielectrics
-  (Schlick's was 18–24% dark seen toward the light): Sponza 46.4% →
-  43.0%, its curtains 18% → 9% darker than Cycles'.
+**Editing a lit scene**
+- After an edit the image settles to within 0.3% of a fresh start: moving
+  objects, opening a door, deleting a wall, moving, adding and re-coloring
+  lights. No frame after an edit is further off than the image before it,
+  and the worst one took 82 ms (Sponza).
+- Edits that spread through bounced light still take a while: deleting a
+  curtain in Sponza is within 1% of settled after 7.7 s, against 21.6 s from
+  scratch.
+- Scenes with movable objects shade through hardware ray queries: Sponza
+  with a movable plant and curtain 45 → 27 ms a settled frame. Small scenes
+  pay about 1 ms.
+- After many objects stop moving at once, the view recovers in 0.11–0.57× the
+  time of a fresh start (2.0–2.8× before).
 
-**The viewer**
-- Objects open in the studio with their own lights too; the view from
-  inside at eye height only where walls stand around.
+**Characters**
+- A skinned character's ray-tracing structures are refit instead of rebuilt
+  (BrainStem: 11.0 → 2.1 ms a moving frame), and its first moving frame
+  after rest takes 54–95 ms instead of over half a second.
+- Fixed: stale light left on or around characters and moved objects once
+  they stopped.
 
-**Known limits:** measured on Apple silicon only; see the README's Limits.
+**Lighting**
+- Rough reflections weigh where the light comes from; Sponza against Cycles
+  23.9% → 20.7%.
+- Large lights keep their soft shadows on small objects (34.6% → 0.4% from
+  Cycles in the penumbra).
+- Closed rooms estimate every bounce by default.
+- Sponza from cold: under 1% of pixels without lighting after 1.2 s.
+- No dark band on the ground when flying up over a large field.
+
+**For developers**
+- Each frame can report its error against the scene's full lighting with a
+  95% bound (`error_probes`, `error_paths`), and stop working at an error
+  you choose (`error_stop`). The bound held in 24 of 25 checks.
+- `Renderer::render_profiled` times every compute pass of a real frame.
+- Experimental: bounce light from world-space cells
+  (`CacheOptions::bounce_cells`): clay Sponza 34.0% → 9.9% from Cycles.
+- The viewer lists your GPUs with `--gpus`, and `WGPU_BACKEND` picks how
+  they are driven.
+
+**Known limits:** speed and image quality measured on Apple silicon only.
+Bounce light is off with moving lights. Dense clutter between a light and a
+surface can come out up to 17.5% from Cycles. See the README's Limits.
 
 Free for noncommercial use (PolyForm Noncommercial 1.0.0). Commercial use
 needs a license from Penumbral Labs: open an issue.

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.3.2-ffc15e">
+  <img alt="version" src="https://img.shields.io/badge/version-0.4.0-ffc15e">
   <img alt="status" src="https://img.shields.io/badge/status-experimental-a9aeb8">
   <img alt="license" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-5b6577">
   <img alt="built with" src="https://img.shields.io/badge/Rust%20%C2%B7%20wgpu-compute%20only-171a22">
@@ -278,6 +278,15 @@ browser, unzip it and open the app: it is not notarized by Apple, so macOS
 refuses a browser download the first time. Open **System Settings →
 Privacy & Security**, scroll down and click **Open Anyway**.
 
+**On Windows (experimental):** download
+`continuum-viewer-…-windows-x64.zip` from the
+[latest release](https://github.com/bupfff/continuum/releases/latest), unzip
+the whole folder and open **Continuum Viewer.exe** (it is not signed:
+**More info**, then **Run anyway**). It has not been run on a real Windows
+GPU yet: please
+[tell us how it went](https://github.com/bupfff/continuum/issues/new?template=tried-it.yml),
+whether it worked or not.
+
 The panel at the top left picks a scene (a gallery, a field of up to a
 million boulders, or your own glTF file: **Open a glTF file…**, or drop a
 `.glb` or `.gltf` on the window), how it is lit (**Lighting**: the sun, the
@@ -305,15 +314,15 @@ Continuum is not on crates.io yet; add it from GitHub:
 
 ```toml
 [dependencies]
-continuum = { git = "https://github.com/bupfff/continuum", tag = "v0.3.2" }
-continuum-gpu = { git = "https://github.com/bupfff/continuum", tag = "v0.3.2" }
-continuum-gltf = { git = "https://github.com/bupfff/continuum", tag = "v0.3.2" }
+continuum = { git = "https://github.com/bupfff/continuum", tag = "v0.4.0" }
+continuum-gpu = { git = "https://github.com/bupfff/continuum", tag = "v0.4.0" }
+continuum-gltf = { git = "https://github.com/bupfff/continuum", tag = "v0.4.0" }
 
 # Recommended: wgpu with two fixes for scenes with very many instances
 # (third_party/README.md). Everything works without them, more slowly.
 [patch.crates-io]
-wgpu-core = { git = "https://github.com/bupfff/continuum", tag = "v0.3.2" }
-wgpu-hal = { git = "https://github.com/bupfff/continuum", tag = "v0.3.2" }
+wgpu-core = { git = "https://github.com/bupfff/continuum", tag = "v0.4.0" }
+wgpu-hal = { git = "https://github.com/bupfff/continuum", tag = "v0.4.0" }
 ```
 
 The front door is `continuum_gpu::Renderer`: give it a scene, lights and a
