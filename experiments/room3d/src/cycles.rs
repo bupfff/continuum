@@ -421,12 +421,73 @@ fn render_instanced_inner(
     lens: Option<&continuum_gpu::DepthOfField>,
     motion: Option<&CyclesMotion>,
     camera: Camera,
-    (width, height): (u32, u32),
+    size: (u32, u32),
     samples: u32,
     bounces: u32,
     seed: u32,
     work: &Path,
 ) -> io::Result<Reference> {
+    let (job_path, out, changed) = instanced_job(
+        scene,
+        origin,
+        lights,
+        sky,
+        environment,
+        fog,
+        lens,
+        motion,
+        camera,
+        size,
+        samples,
+        bounces,
+        seed,
+        work,
+    )?;
+    if !changed && let Some(reference) = reuse(&out, (size.0 * size.1) as usize) {
+        return Ok(reference);
+    }
+    run_blender("cycles/render_instanced_reference.py", &job_path, &out)
+}
+
+/// The job of [`render_instanced_lights`] and its inputs written to `work`,
+/// not run (M51: the baselines build the same scene from it): its path.
+#[allow(clippy::too_many_arguments)]
+pub fn instanced_lights_job(
+    scene: &InstancedScene,
+    origin: DVec3,
+    lights: &[Light],
+    sky: Vec3,
+    camera: Camera,
+    size: (u32, u32),
+    samples: u32,
+    bounces: u32,
+    work: &Path,
+) -> io::Result<PathBuf> {
+    instanced_job(
+        scene, origin, lights, sky, None, None, None, None, camera, size, samples, bounces, 1, work,
+    )
+    .map(|(job, _, _)| job)
+}
+
+/// Writes an instanced job and its inputs: the job's path, its output's,
+/// and whether anything differs from what `work` held.
+#[allow(clippy::too_many_arguments)]
+fn instanced_job(
+    scene: &InstancedScene,
+    origin: DVec3,
+    lights: &[Light],
+    sky: Vec3,
+    environment: Option<&continuum_gpu::Environment>,
+    fog: Option<(&continuum_gpu::Fog, f32, f32)>,
+    lens: Option<&continuum_gpu::DepthOfField>,
+    motion: Option<&CyclesMotion>,
+    camera: Camera,
+    (width, height): (u32, u32),
+    samples: u32,
+    bounces: u32,
+    seed: u32,
+    work: &Path,
+) -> io::Result<(PathBuf, PathBuf, bool)> {
     std::fs::create_dir_all(work)?;
     // Whether any input differs from what the work directory holds: a
     // result is reused only when every input and the job are unchanged.
@@ -766,10 +827,7 @@ fn render_instanced_inner(
     );
     let job_path = work.join(format!("{tag}.json"));
     changed |= write_if_changed(&job_path, job.as_bytes())?;
-    if !changed && let Some(reference) = reuse(&out, (width * height) as usize) {
-        return Ok(reference);
-    }
-    run_blender("cycles/render_instanced_reference.py", &job_path, &out)
+    Ok((job_path, out, changed))
 }
 
 /// A finished render of `pixels` pixels in `out`, when its inputs are
