@@ -74,3 +74,33 @@ model's latency was counted twice in the bounce re-bakes' time).
 Bounce re-bakes before the skies that change little (their samples read the
 sky's light at their hits, so they would run twice); the change in light
 propagated instead of each sample gathered again.
+
+## Rehearsal (2026-12-22, one start of each, 13.7 min)
+
+Every criterion passed but 4: the foliage's moving median 1.145× against
+1.10× (its p99 1.195× against 1.20×).
+
+- E8 0.359×, the five edits summed 0.461× (0.352–0.886×).
+- Sponza from cold 37.4 → 11.4 s (0.305×); the nine scenes 0.194–0.764×
+  from cold and 0.195–1.079× after their motion.
+- Settled images within 0.335% of A's. GPU memory 11–12 MB more.
+- M38 gate 2's worst frame 88.1 ms, its criteria 1, 3 and 4 passing. Its
+  criterion 2 still fails, now against cold starts the push shortens too
+  (E8 0.390× a cold start of 9.1 s).
+
+**The foliage's moving median.** Off against off, five pairs: 0.673–1.044×,
+the side timed first slower in four of them (M37 and `safety-nets.md` found
+0.62–1.56×). On against off, five pairs: 0.931–1.730×. One renderer at a
+time, six runs each:
+
+| | Median (ms) | p99 (ms) | Units baked a frame | Bake (ms a frame) |
+|---|---|---|---|---|
+| Off | 6.71–14.50 | 43.4–51.1 | 1,937–6,166, mean 3,277 | mean 8.96 |
+| On | 6.32–10.44 | 37.4–49.6 | 2,088–4,260, mean 3,415 | mean 8.24 |
+
+The mean work is the same, no pixel lacks a page on either side, and the
+image at the stop is as far from settled (0.5%). The median falls near 6.5
+or 10 ms with the budget the motion starts from; with the push on, near 10
+more often. Both are under the 14 ms target. The bar was set without
+allowing for that spread. The gate keeps its criteria as committed, so the
+foliage may fail criterion 4.

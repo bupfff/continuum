@@ -149,8 +149,69 @@ fn report(label: &str, frames: &[Frame]) {
     }
 }
 
+/// `MOTION=foliage`: that scene settled, then its motion, with the push off
+/// and on in turn, `RUNS` times each: what the moving frames bake.
+fn motion(name: &str, assets: &Path) {
+    let runs = std::env::var("RUNS").map_or(3, |r| r.parse().unwrap());
+    let scenes = cases(assets);
+    let build = &scenes.iter().find(|s| s.0 == name).expect("a scene").1;
+    println!(
+        "| {name} | median, p99 (ms) | first 20 frames: budget, spent | all: budget, spent | bake (ms) | no page (%) mean, most | error at the stop |"
+    );
+    for n in 0..2 * runs {
+        let on = n % 2 == 1;
+        let mut case = build();
+        if !on {
+            case.still_frame_ms = Some(0.0);
+        }
+        let mut r = case.renderer((W, H), continuum_gpu::CacheOptions::default());
+        let view = target(&r, (W, H));
+        settle(&mut r, case.camera, &view, 60.0, |_, _, _| {});
+        for _ in 0..60 {
+            r.render(case.camera, &view);
+            r.wait();
+        }
+        let (mut ms, mut stats) = (Vec::new(), Vec::new());
+        for f in 1..=MOTION_FRAMES {
+            let x = f as f32 / MOTION_FRAMES as f32;
+            let camera = case.camera_at(x * x * (3.0 - 2.0 * x));
+            let t = Instant::now();
+            case.pose(&mut r, f as f32 / 60.0);
+            r.render(camera, &view);
+            r.wait();
+            guard(t, "motion");
+            ms.push(1e3 * t.elapsed().as_secs_f64());
+            stats.push(r.stats().unwrap_or_default());
+        }
+        let stop = r.peek_colors();
+        settle(&mut r, case.camera_at(1.0), &view, 60.0, |_, _, _| {});
+        let error = clamped_rmse(&stop, &r.read_colors());
+        let mean = |s: &[CacheStats], g: fn(&CacheStats) -> f64| {
+            s.iter().map(g).sum::<f64>() / s.len() as f64
+        };
+        let missing = |s: &CacheStats| 100.0 * s.fallback_pixels as f64 / (W * H) as f64;
+        let (mid, p99) = median_p(&ms, 0.99);
+        println!(
+            "| {} | {mid:.2}, {p99:.1} | {:.0}, {:.0} | {:.0}, {:.0} | {:.2} | {:.2}, {:.2} | {:.2}% |",
+            if on { "on" } else { "off" },
+            mean(&stats[..20], |s| s.budget as f64),
+            mean(&stats[..20], |s| s.spent as f64),
+            mean(&stats, |s| s.budget as f64),
+            mean(&stats, |s| s.spent as f64),
+            mean(&stats, |s| s.gpu_bake_ms as f64),
+            mean(&stats, missing),
+            stats.iter().map(missing).fold(0.0, f64::max),
+            100.0 * error
+        );
+    }
+}
+
 fn main() {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("out/assets");
+    if let Ok(name) = std::env::var("MOTION") {
+        motion(&name, &assets);
+        return;
+    }
     let only = std::env::var("M52_ONLY").unwrap_or_default();
     let session = std::env::var("SESSION").unwrap_or_default();
     let cold = std::env::var_os("COLD").is_some();
