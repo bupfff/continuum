@@ -24,13 +24,20 @@ yet**. Whether it works or not,
 the README.txt inside says what to try and what to send.
 
 **Editing a lit scene**
-- After an edit the image settles to within 0.3% of a fresh start: moving
+- After an edit the image settles to within 0.34% of a fresh start: moving
   objects, opening a door, deleting a wall, moving, adding and re-coloring
   lights. No frame after an edit is further off than the image before it,
-  and the worst one took 82 ms (Sponza).
-- Edits that spread through bounced light still take a while: deleting a
-  curtain in Sponza is within 1% of settled after 7.7 s, against 21.6 s from
-  scratch.
+  and the worst one took 92 ms (Sponza).
+- Light settles sooner while the view is still: five edits that spread
+  through bounced light take 0.55× the time (deleting a curtain in Sponza
+  4.8 → 2.7 s to within 1% of settled), and Sponza from scratch settles in
+  12.5 s instead of 35 s. Until it has settled a still view shows about
+  15–25 frames a second; the first change brings the usual rate back.
+  `CacheOptions::still_frame_ms` 0 turns this off.
+- Against Blender's Cycles on the same laptop: a denoised path-traced
+  preview is ready 0.3–0.4 s after an edit, sooner than ours after most
+  edits and closer to the converged image. While the view moves, ours takes
+  7 to 34 times less time a frame.
 - Scenes with movable objects shade through hardware ray queries: Sponza
   with a movable plant and curtain 45 → 27 ms a settled frame. Small scenes
   pay about 1 ms.
