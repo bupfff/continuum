@@ -2452,7 +2452,9 @@ History lives in git and `docs/results/`. Read §3.9 first.
   (2) P5 on a cloud or Windows NVIDIA machine once the user has funds
   (after Christmas 2026). (3) Sponza's start view (39.5% from
   Cycles: displaced sun edges, blotchy arches; `m51-development.md`),
-  then M40's lever 1 (exact unions within a light cone's bins).
+  and pale speckles that stay on the wall under its lion's head in the
+  viewer's default outdoor lighting (v0.3.2 has them too, seen
+  2026-12-22, cause unknown); then M40's lever 1 (exact unions within a light cone's bins).
 - **Pitfalls:** a p99 over 120 moving frames is one frame. The foliage's
   moving median has two modes (6.5 and 10 ms). Check Spotlight's processes
   before timing. `verify_cache` skips deferred pages (`m43_dev`
