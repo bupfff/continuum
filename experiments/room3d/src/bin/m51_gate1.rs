@@ -27,7 +27,10 @@
 //!
 //! Measures, per edit: **ours**, the frames' time from the edit until the
 //! image is within 1% of a fresh renderer's settled one and stays (M38's
-//! t_edit); **target**, our settled image's error against Cycles; **bake**
+//! t_edit; it decides the claims), and beside it the time until our error
+//! against Cycles is within 1.05× of the target and stays (the baselines'
+//! own measure, blind to an edit small in the image; amended before any
+//! run); **target**, our settled image's error against Cycles; **bake**
 //! and **preview**, the least time whose image is at least as near Cycles as
 //! the target. Per scene, moving: M38's camera walk (the scorecard's, 120
 //! frames) before any edit: our median frame time and mean error against
@@ -64,6 +67,7 @@ use room3d::edits::{Session, leak_objects, sponza};
 use room3d::scorecard::*;
 
 const NEAR: f64 = 0.01;
+const MATCH: f64 = 1.05;
 const MARKS: [usize; 2] = [60, 120];
 const REPEAT_BAR: f64 = 1.5;
 const CONVERGED: f64 = 0.25;
@@ -72,6 +76,8 @@ const CONVERGED: f64 = 0.25;
 /// settled image.
 struct Ours {
     reach: Vec<f64>,
+    /// To within `MATCH` of the settled error against Cycles.
+    matched: Vec<f64>,
     settled: Vec<[f32; 3]>,
     worst_ms: f64,
 }
@@ -87,7 +93,7 @@ fn settled(session: &Session, case: &Case) -> (Renderer, Vec<[f32; 3]>) {
 }
 
 /// The session's edits played once in order, timed.
-fn play(session: &Session, finals: &[Vec<[f32; 3]>], ours: &mut [Ours]) {
+fn play(session: &Session, references: &[&[[f32; 3]]], ours: &mut [Ours]) {
     let (mut r, _) = settled(session, &session.case);
     let view = target(&r, (W, H));
     for (k, step) in session.steps.iter().enumerate() {
@@ -97,6 +103,8 @@ fn play(session: &Session, finals: &[Vec<[f32; 3]>], ours: &mut [Ours]) {
         r.wait();
         let first = r.stats().map_or(0, |s| s.frame as usize) + 1;
         let (mut times, mut near) = (Vec::new(), Vec::new());
+        let mut matched = Vec::new();
+        let goal = MATCH * clamped_rmse(&halve(&ours[k].settled), references[k]);
         loop {
             let t = Instant::now();
             if times.is_empty() {
@@ -106,20 +114,25 @@ fn play(session: &Session, finals: &[Vec<[f32; 3]>], ours: &mut [Ours]) {
             r.wait();
             guard(t, "edit");
             times.push(t.elapsed().as_secs_f64());
-            near.push(clamped_rmse(&r.peek_colors(), &finals[k]) <= NEAR);
+            let image = r.peek_colors();
+            near.push(clamped_rmse(&image, &ours[k].settled) <= NEAR);
+            matched.push(clamped_rmse(&halve(&image), references[k]) <= goal);
             let reported = r.stats().map_or(0, |s| s.frame as usize);
             let done = reported >= first + 32 && r.is_settled(32);
             if done || times.iter().sum::<f64>() > 60.0 {
                 break;
             }
         }
-        let n = near.iter().rposition(|&n| !n).map_or(1, |k| k + 2);
-        let reach = if n <= times.len() {
-            times[..n].iter().sum()
-        } else {
-            f64::INFINITY
+        let reach = |met: &[bool]| {
+            let n = met.iter().rposition(|&n| !n).map_or(1, |k| k + 2);
+            if n <= times.len() {
+                times[..n].iter().sum()
+            } else {
+                f64::INFINITY
+            }
         };
-        ours[k].reach.push(reach);
+        ours[k].reach.push(reach(&near));
+        ours[k].matched.push(reach(&matched));
         ours[k].worst_ms = ours[k]
             .worst_ms
             .max(times.iter().cloned().fold(0.0, f64::max) * 1e3);
@@ -309,13 +322,14 @@ fn main() {
             .iter()
             .map(|state| Ours {
                 reach: Vec::new(),
+                matched: Vec::new(),
                 settled: settled(&session, state).1,
                 worst_ms: 0.0,
             })
             .collect();
-        let finals: Vec<_> = ours.iter().map(|o| o.settled.clone()).collect();
+        let references: Vec<&[[f32; 3]]> = states_runs.iter().map(|s| s.0.as_slice()).collect();
         for _ in 0..repeats {
-            play(&session, &finals, &mut ours);
+            play(&session, &references, &mut ours);
         }
         for (k, o) in ours.iter().enumerate() {
             let (reference, runs) = &states_runs[k];
@@ -359,9 +373,10 @@ fn main() {
                 }
             }
             edits.push(format!(
-                "| {} | {:.1}% | {t:.3} s | {:.1} ms | {} |",
+                "| {} | {:.1}% | {t:.3} s | {:.3} s | {:.1} ms | {} |",
                 session.steps[k].label,
                 100.0 * goal,
+                median(&o.matched),
                 o.worst_ms,
                 cells.join(" | ")
             ));
@@ -458,7 +473,7 @@ fn main() {
         return;
     }
     println!(
-        "\n| Edit | Our settled error against Cycles | Ours (within 1% of settled) | Worst frame | Bake as near Cycles | Ours/bake | Preview as near Cycles | Ours/preview |\n|---|---|---|---|---|---|---|---|"
+        "\n| Edit | Our settled error against Cycles | Ours (within 1% of settled) | Ours (as near Cycles) | Worst frame | Bake as near Cycles | Ours/bake | Preview as near Cycles | Ours/preview |\n|---|---|---|---|---|---|---|---|---|"
     );
     edits.iter().for_each(|l| println!("{l}"));
     println!(

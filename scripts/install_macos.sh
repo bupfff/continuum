@@ -23,12 +23,23 @@ trap 'rm -rf "$tmp"' EXIT
 
 curl -fsSL "https://api.github.com/repos/$repo/releases/latest" -o "$tmp/release.json"
 tag=$(plutil -extract tag_name raw -o - "$tmp/release.json")
-url=$(plutil -extract assets.0.browser_download_url raw -o - "$tmp/release.json")
-digest=$(plutil -extract assets.0.digest raw -o - "$tmp/release.json" 2>/dev/null || true)
-case "$url" in
-    *macos-arm64.zip) ;;
-    *) echo "The latest release ($tag) has no macOS download."; exit 1 ;;
-esac
+# The macOS download among the release's files, whatever their order.
+i=0
+url=
+while name=$(plutil -extract "assets.$i.name" raw -o - "$tmp/release.json" 2>/dev/null); do
+    case "$name" in
+        *macos-arm64.zip)
+            url=$(plutil -extract "assets.$i.browser_download_url" raw -o - "$tmp/release.json")
+            digest=$(plutil -extract "assets.$i.digest" raw -o - "$tmp/release.json" 2>/dev/null || true)
+            break
+            ;;
+    esac
+    i=$((i + 1))
+done
+if [ -z "$url" ]; then
+    echo "The latest release ($tag) has no macOS download."
+    exit 1
+fi
 
 echo "Downloading Continuum Viewer $tag…"
 curl -fL --progress-bar "$url" -o "$tmp/viewer.zip"
