@@ -38,6 +38,7 @@ body:
       label: How did you run it?
       options:
         - The macOS app (install script or release download)
+        - The Windows download
         - From source (cargo run --release -p viewer)
         - As a library in my own project
         - The Bevy plugin
@@ -64,5 +65,5 @@ body:
     id: logs
     attributes:
       label: Terminal output
-      description: If it crashed or printed errors, paste them here.
+      description: If it crashed or printed errors, paste them here. The viewer run with --gpus prints your GPU's details.
       render: text

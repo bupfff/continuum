@@ -28,7 +28,8 @@
 //! `gradient`; `--env-strength K`) lights the field or a glTF scene with an
 //! environment image. A file's first animation plays (P pauses it); under a
 //! sky or an HDRI the sky around moving things catches up within the bake
-//! budget (`CacheOptions::sky_lag`).
+//! budget (`CacheOptions::sky_lag`). `--gpus` lists the GPUs found and
+//! exits; `WGPU_BACKEND=vulkan|dx12|metal` picks how they are driven.
 //!
 //! Controls: WASD move, Q/E down/up, drag with the left mouse button to look,
 //! Shift to move faster, C to play the camera path (showcase), P to pause
@@ -935,7 +936,9 @@ impl App {
                 )
                 .expect("Could not open a window."),
         );
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        // `WGPU_BACKEND` (vulkan, dx12, metal) chooses another backend.
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let surface = instance
             .create_surface(window.clone())
             .expect("Could not draw into the window.");
@@ -1917,6 +1920,41 @@ fn load_environment(world: &World, spec: &str, strength: f32) -> Environment {
     env
 }
 
+/// `--gpus`: every GPU wgpu finds, with what Continuum uses of it (for bug
+/// reports; no window opens).
+fn list_gpus() {
+    println!(
+        "Continuum Viewer {} on {} {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    if adapters.is_empty() {
+        println!("No GPU found.");
+    }
+    for a in adapters {
+        let (info, features, limits) = (a.get_info(), a.features(), a.limits());
+        let has = |f: wgpu::Features| if features.contains(f) { "yes" } else { "no" };
+        println!(
+            "{} ({:?}, {:?})\n  driver {} {}\n  ray queries {}, subgroups {}, timestamps {}\n  {} storage buffers a stage, buffers to {} MB, {} KB of workgroup memory",
+            info.name,
+            info.backend,
+            info.device_type,
+            info.driver,
+            info.driver_info,
+            has(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            has(wgpu::Features::SUBGROUP),
+            has(wgpu::Features::TIMESTAMP_QUERY),
+            limits.max_storage_buffers_per_shader_stage,
+            limits.max_storage_buffer_binding_size >> 20,
+            limits.max_compute_workgroup_storage_size >> 10,
+        );
+    }
+}
+
 fn main() {
     // Problems in a window as well as on the terminal: launched from the
     // Finder there is no terminal.
@@ -1940,6 +1978,9 @@ fn main() {
     }));
     let arg = |name: &str| std::env::args().skip_while(|a| a != name).nth(1);
     let has = |name: &str| std::env::args().any(|a| a == name);
+    if has("--gpus") {
+        return list_gpus();
+    }
     let frames_left: Option<u32> = arg("--frames").and_then(|n| n.parse().ok());
     let boulders = arg("--boulders")
         .and_then(|n| n.parse().ok())

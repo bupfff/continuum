@@ -1,6 +1,7 @@
-# A version tag (v*) builds the viewer as a macOS app (Apple silicon) and
-# attaches it to the tag's GitHub release, creating the release from
-# docs/RELEASE_NOTES.md if it does not exist yet.
+# A version tag (v*) builds the viewer as a macOS app (Apple silicon) and for
+# Windows (x64), and attaches both to the tag's GitHub release, creating the
+# release from docs/RELEASE_NOTES.md if it does not exist yet. A manual run
+# keeps the builds as artifacts and publishes nothing.
 
 name: Release
 
@@ -29,11 +30,56 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md
+            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md \
+            || gh release view "$GITHUB_REF_NAME" > /dev/null
           gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
       - name: Keep the build (manual runs)
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4
         with:
           name: continuum-viewer-macos-arm64
+          path: dist/*.zip
+
+  windows:
+    name: Windows viewer (x64)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get DXC (wgpu's DX12 shader compiler)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.10.2611 --repo microsoft/DirectXShaderCompiler --pattern 'dxc_*.zip' --dir dxc
+          # 7-Zip: the archive's backslash paths make unzip exit with an error.
+          7z x -y -odxc dxc/*.zip > /dev/null
+          ls dxc dxc/bin/x64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and bundle
+        run: scripts/bundle_windows.sh dxc
+      # The runner has no GPU, only WARP, which cannot build the kernel: this
+      # checks that the program starts and finds its adapters, no more.
+      - name: The bundled program starts
+        run: |
+          cd dist/continuum-viewer-*-windows-x64
+          "./Continuum Viewer.exe" --gpus | tee gpus.txt
+          grep -q "storage buffers a stage" gpus.txt
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md \
+            || gh release view "$GITHUB_REF_NAME" > /dev/null
+          gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber
+      - name: Keep the build (manual runs)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: continuum-viewer-windows-x64
           path: dist/*.zip
