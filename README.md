@@ -450,8 +450,8 @@ App::new()
   (DX12). NVIDIA, AMD and real Windows GPUs are untested.
 - **Bounce light costs time to settle at scale.** On by default
   (1.06–1.12× the frame and about 190 MB of GPU memory): the
-  million-boulder field under its sun and sky settles in about 10 s, Sponza
-  in about 40–50 s. Under a sun alone (two bounces) the field still takes
+  million-boulder field under its sun and sky settles in about 4 s, Sponza
+  in about 12 s while the view is still. Under a sun alone (two bounces) the field still takes
   minutes. Not yet with moving lights.
 - **Real assets still come further from Cycles than test scenes:** Sponza
   is 21% from Cycles (its rough reflections and bounce light), against

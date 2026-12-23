@@ -2440,7 +2440,7 @@ naga's (all matched); `noise` (A/A ratios per scene).
 
 ### 3.8 Next steps, in order (updated 2026-12-22)
 
-**Start here (updated 2026-12-22, after M52 gate 2; v0.3.2 + M35–M52).**
+**Start here (updated 2026-12-22, after the v0.4.0 release, M35–M52).**
 History lives in git and `docs/results/`. Read §3.9 first.
 - **Now:** proving the architecture for editor lighting and simulation
   (§3.9). M51 (G1, G2 failed) corrected P1's claim: Cycles re-bakes our
@@ -2448,13 +2448,13 @@ History lives in git and `docs/results/`. Read §3.9 first.
   while the view moves. M52 gives a still view's frames to its lighting
   (`still_frame_ms`, on; G2 passed): edits 0.55×, cold starts
   0.17–0.77×.
-- **Next:** (1) Release 0.4.0 (branch `release-0.4.0`; the user tags it).
-  (2) P5 on a cloud or Windows NVIDIA machine once the user has funds
-  (after Christmas 2026). (3) Sponza's start view (39.5% from
-  Cycles: displaced sun edges, blotchy arches; `m51-development.md`),
-  and pale speckles that stay on the wall under its lion's head in the
-  viewer's default outdoor lighting (v0.3.2 has them too, seen
-  2026-12-22, cause unknown); then M40's lever 1 (exact unions within a light cone's bins).
+- **Next:** (1) Sponza's look: pale speckles that stay on the wall under
+  its lion's head in the viewer's default outdoor lighting (v0.3.2 has
+  them too, cause unknown), and its start view, 39.5% from Cycles
+  (displaced sun edges, blotchy arches; `m51-development.md`). (2) P5 on a
+  cloud or Windows NVIDIA machine once the user has funds (after Christmas
+  2026); v0.4.0's Windows build has not run on a real GPU. (3) M40's
+  lever 1 (exact unions within a light cone's bins).
 - **Pitfalls:** a p99 over 120 moving frames is one frame. The foliage's
   moving median has two modes (6.5 and 10 ms). Check Spotlight's processes
   before timing. `verify_cache` skips deferred pages (`m43_dev`
