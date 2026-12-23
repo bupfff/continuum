@@ -72,7 +72,9 @@ the README.txt inside says what to try and what to send.
 
 **Known limits:** speed and image quality measured on Apple silicon only.
 Bounce light is off with moving lights. Dense clutter between a light and a
-surface can come out up to 17.5% from Cycles. See the README's Limits.
+surface can come out up to 17.5% from Cycles. In Sponza under the viewer's
+outdoor lighting, pale speckles stay on the wall below the lion's head (in
+0.3.2 too). See the README's Limits.
 
 Free for noncommercial use (PolyForm Noncommercial 1.0.0). Commercial use
 needs a license from Penumbral Labs: open an issue.
